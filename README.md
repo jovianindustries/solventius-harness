@@ -270,7 +270,7 @@ Run `solv` **in your project folder**; that folder is the workspace. The prompt 
 
 **Arguments:** `--resume [id]`, `--continue`, `--model <n|id>`, `--workspace <dir>`, `--setup [target]`, `--web`, `--web-only`, `--list-sessions`, `--kill <id>`, `--selftest`, `--version`, `--update [nightly]`, `--help [headless|web|all]`.
 
-**Non-interactive runs** (scripts, CI, benchmarks): `solv --prompt "<task>" --approval <mode|allow-all>` runs one task without a person and exits: 0 done, 1 error, 2 a limit was reached. Anything that would ask is refused and the model is told; `allow-all` allows everything (use it only in a container). `--quiet` leaves only the answer on stdout, `--json <file>` writes the result with steps, times and tokens. Limits: `--max-steps` (500), `--timeout` (20 min), `--wall-timeout`. `--sub-agents` turns sub-agents on. All of it: `solv --help headless`.
+**Non-interactive runs** (scripts, CI, benchmarks): `solv --prompt "<task>" --approval <mode|allow-all>` runs one task without a person and exits: 0 done, 1 error, 2 a limit was reached (also when the answer is still cut off at the token limit after solv asked the model 3 times to continue). Anything that would ask is refused and the model is told; `allow-all` allows everything (use it only in a container). `--quiet` leaves only the answer on stdout, `--json <file>` writes the result with steps, times and tokens. Limits: `--max-steps` (500), `--timeout` (20 min), `--wall-timeout`. `--sub-agents` turns sub-agents on. All of it: `solv --help headless`.
 
 Conversations are saved in `.solv/history/` after each answer; `solv --resume <id>` continues one in its workspace.
 
