@@ -5,6 +5,14 @@ Versions follow [Semantic Versioning](https://semver.org/); before 1.0 any relea
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-11-28
+
+### Added
+- Non-interactive runs for scripts, CI and benchmarks: `solv --prompt "<task>" --approval <mode|allow-all>` runs one task without a person and exits (0 done, 1 error, 2 limit). Also `--quiet`, `--no-log`, `--max-steps`, `--timeout`, `--wall-timeout`, `--sub-agents` and `--json <file>` for the result with steps, times and tokens. An answer cut off at the token limit makes solv ask the model to continue (up to 3 times in a row); after that the run ends with status `cut_off` (exit 2) instead of counting as done. See `solv --help headless`.
+
+### Changed
+- `solv --help` shows the general arguments and lists the categories; `solv --help headless`, `--help web` or `--help all` shows more.
+
 ## [0.19.1] - 2026-11-28
 
 ### Added
@@ -636,3 +644,4 @@ First public demo build.
 [0.18.0]: https://github.com/sbularca/solventius-harness/releases/tag/v0.18.0
 [0.19.0]: https://github.com/sbularca/solventius-harness/releases/tag/v0.19.0
 [0.19.1]: https://github.com/sbularca/solventius-harness/releases/tag/v0.19.1
+[0.20.0]: https://github.com/sbularca/solventius-harness/releases/tag/v0.20.0
