@@ -270,7 +270,7 @@ Run `solv` **in your project folder**; that folder is the workspace. The prompt 
 
 **Arguments:** `--resume [id]`, `--continue`, `--model <n|id>`, `--workspace <dir>`, `--setup [target]`, `--web`, `--web-only`, `--list-sessions`, `--kill <id>`, `--selftest`, `--version`, `--update [nightly]`, `--help [headless|web|all]`.
 
-**Non-interactive runs** (scripts, CI, benchmarks): `solv --prompt "<task>" --approval <mode|allow-all>` runs one task without a person and exits: 0 done, 1 error, 2 a limit was reached (also when the answer is still cut off at the token limit after solv asked the model 3 times to continue). Anything that would ask is refused and the model is told; `allow-all` allows everything (use it only in a container). `--quiet` leaves only the answer on stdout, `--json <file>` writes the result with steps, times and tokens. Limits: `--max-steps` (500), `--timeout` (20 min), `--wall-timeout`. `--sub-agents` turns sub-agents on. All of it: `solv --help headless`.
+**Non-interactive runs** (scripts, CI, benchmarks): `solv --prompt "<task>" --approval <mode|allow-all>` runs one task without a person and exits: 0 done, 1 error, 2 a limit was reached (also when the answer is still cut off at the token limit after solv asked the model 3 times to continue). Anything that would ask is refused and the model is told; `allow-all` allows everything (use it only in a container). `--quiet` leaves only the answer on stdout, `--json <file>` writes the result with steps, times and tokens. Limits: `--max-steps` (500), `--timeout` (20 min), `--wall-timeout`. `--sub-agents` turns sub-agents on. The task goes to the model as written (no slash or `!` commands), except `/skill-name …`, which loads that skill. All of it: `solv --help headless`.
 
 Conversations are saved in `.solv/history/` after each answer; `solv --resume <id>` continues one in its workspace.
 
@@ -401,7 +401,7 @@ The same session in a browser, locally, on the LAN or on your phone over Tailsca
 |---|---|
 | `read_file` | Read a file, in parts sized to the context. Text of `.pdf`, `.docx`, `.xlsx`, `.odt`, `.ods`; other binaries and scanned PDFs refused. Ask to see a file and it shows in full. |
 | `list_dir`, `grep`, `glob` | List, search, find by pattern (`**/*.cs`, newest first). |
-| `create_file`, `edit_file` | Create a file, replace text in a file. |
+| `create_file`, `edit_file` | Create or rewrite a file, replace text in a file. |
 | `delete_file_or_folder` | Delete. Never the workspace itself. |
 | `run_shell` | PowerShell / `/bin/sh`. 120 s timeout (up to 600 s). Long output saved to `.solv/temp/`. |
 | `web_search`, `web_fetch` | Search ([setup](#web-search-optional)) · read a public page (no local or private addresses, no system proxy). |
