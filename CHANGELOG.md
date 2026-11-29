@@ -5,6 +5,53 @@ Versions follow [Semantic Versioning](https://semver.org/); before 1.0 any relea
 
 ## [Unreleased]
 
+## [0.20.1] - 2026-11-30
+
+### Added
+- When 4 shell commands in a row give the same output (numbers ignored), solv tells the model it looks stuck and shows a warning. The commands still run; this helps break loops where the model keeps trying small variations of a failing fix.
+
+### Changed
+- `create_file` now replaces an existing file instead of refusing, so the model no longer deletes and recreates a file to rewrite it. The approval line says `replace <file>` when the file exists.
+- Non-interactive runs (`--prompt`) tell the model that nobody can answer questions, so it decides on its own instead of stopping to ask (this beats "ask first" rules in AGENTS.md).
+
+### Fixed
+- The input line and the info rows below it no longer flicker while you type.
+- Compaction with thinking models: the summary no longer comes back empty (it is written with thinking off), the model's reasoning is now counted in the context estimate, and the reasoning of older steps is dropped first, so a long task frees real space instead of compacting again every few steps.
+- A server that refuses a reply because the thinking budget no longer fits (`thinking_budget_capacity_insufficient`) now makes solv compact and retry, as for a full context.
+- Non-interactive runs (`--prompt`) send a task that starts with `/` or `!` to the model as written (for example `/app/main.py crashes, fix it`). Before, it ran as a slash command or a shell command and the model never saw the task. `/skill-name …` still loads the skill.
+- A non-interactive run that ends cut off at the token limit now keeps its last partial answer and saves the session.
+- Non-interactive runs (`--prompt`) no longer change `settings.json`: `--model` no longer saves the default model, and `sub_agents` is no longer turned off for later sessions.
+- A non-interactive run without `settings.json` no longer creates one, so the first-run setup still starts the next time you open solv.
+- `null` for a section in `settings.json` (for example `"app_state": null`) no longer crashes solv at start.
+- Stopping `/setup` partway through (Ctrl+C) no longer leaves the half-done changes to be saved later. A disk error during setup now shows a message instead of closing solv.
+- Ctrl+C while a non-interactive run starts up now stops it at once.
+- `"stream": false` on a model in `user_models` now works; before, only the global setting was used.
+- `/compact` after `/model` now compacts with the new model.
+- In Restricted mode, deleting the whole `.agents` or `.solv` folder now asks first, as deleting a skill or memory inside it does.
+- Saved sessions (`.solv/history`) no longer contain known API keys; they are saved as `[hidden]`.
+- Compaction during a turn where you sent extra messages no longer loses the task message. Compaction of a very long task message no longer sends a request that strict servers refuse.
+- Without usage numbers from the server, auto-compaction no longer counts new messages twice and starts too early.
+- The Auto-mode shell check can no longer be fooled by a command that contains `</think>`.
+- Running sub-agents no longer crash when you change model settings (`/model set …`, `/setup`) while they work.
+- `/loop` with a very long interval (for example `/loop 99999d …`) no longer crashes; intervals are capped at 365 days.
+- A cron expression with a very large step (for example `0/2147483647 * * * *`) no longer crashes.
+- `--timeout NaN` and `--wall-timeout NaN` are refused with a message instead of crashing.
+- Scheduled jobs (`/loop`, `schedule_wakeup`, `cron`) no longer crash in rare cases when a job comes due during the wait.
+- `.solv/.ignore`: if solv cannot read the file (for example while another program holds it), it now blocks everything until it can, instead of blocking nothing. A block file that is a link is now read too.
+- `.solv/.ignore` now also applies through links, `\\?\` paths, admin shares like `\\localhost\C$\`, and in a workspace at a drive root.
+- An image named in a message is not attached when `.solv/.ignore` blocks it.
+- solv no longer follows links in the memory folder, or for `AGENTS.md` and `HANDOFF.md` in the workspace. Those files are also skipped when `.solv/.ignore` blocks them, and a file solv cannot read gives a warning instead of a crash.
+- In Full mode, writing a global skill through a link or a `\\?\` path, or deleting the folder that holds the global skills, now asks first.
+- Saving a key no longer wipes the other saved keys when the credentials file cannot be read. Two solv windows saving keys at once no longer clash.
+- Approval prompts show hidden text-direction characters (like U+202E) as `[U+202E]`, so a command cannot look different from what runs.
+- The Auto-mode shell check now asks when the classifier's reply says ALLOW on the first line but ASK on a later one.
+- A memory update that makes its file larger than `memory_file_tokens` now moves the memory to another file.
+- Resuming a compacted session shows the message you sent right after the summary again.
+- `/export` to a folder or a drive root gives a message instead of crashing.
+- A cron weekday step like `1/3` no longer also matches Sunday.
+- HTTP 529 (overloaded) now says "Server busy (HTTP 529)" instead of "Rate limit reached (HTTP 429)".
+- Rare crashes: a shell call without arguments in Auto mode, tool arguments that are `null` instead of an object, `/cost` while a sub-agent works, and Ctrl+C right at the start of a non-interactive run.
+
 ## [0.20.0] - 2026-11-28
 
 ### Added
@@ -645,3 +692,4 @@ First public demo build.
 [0.19.0]: https://github.com/sbularca/solventius-harness/releases/tag/v0.19.0
 [0.19.1]: https://github.com/sbularca/solventius-harness/releases/tag/v0.19.1
 [0.20.0]: https://github.com/sbularca/solventius-harness/releases/tag/v0.20.0
+[0.20.1]: https://github.com/sbularca/solventius-harness/releases/tag/v0.20.1
