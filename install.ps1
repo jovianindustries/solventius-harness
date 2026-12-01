@@ -3,7 +3,7 @@
     $ProgressPreference = 'SilentlyContinue'
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
-    $repo = 'sbularca/solventius-harness'
+    $repo = 'jovianindustries/solventius-harness'
     $dir = if ($env:SOLV_INSTALL_DIR) { $env:SOLV_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'solv' }
     $system = 'windows-x64'
 

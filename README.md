@@ -51,17 +51,17 @@ slash commands, skills, sub-agents, MCP servers and plan mode. It is tested on r
 **Windows** (PowerShell):
 
 ```powershell
-irm https://raw.githubusercontent.com/sbularca/solventius-harness/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/jovianindustries/solventius-harness/main/install.ps1 | iex
 ```
 
 **Linux / macOS:**
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/sbularca/solventius-harness/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/jovianindustries/solventius-harness/main/install.sh | sh
 ```
 
 Then open a new terminal and follow [Configure](#configure). Other folders and manual install: [Install](#install).
-Or **[download the latest release](https://github.com/sbularca/solventius-harness/releases/latest)** as a zip. Changes: [changelog](CHANGELOG.md).
+Or **[download the latest release](https://github.com/jovianindustries/solventius-harness/releases/latest)** as a zip. Changes: [changelog](CHANGELOG.md).
 
 ## Contents
 
@@ -110,15 +110,15 @@ The [Quick install](#quick-install) commands download the latest release, check 
 
 - **Other folder:** set `SOLV_INSTALL_DIR` to a folder of its own that you can write to (not `Program Files`, `/usr/local/bin`
   or `~/.local/bin`), and use the same one for every update:
-  - Windows: `$env:SOLV_INSTALL_DIR = "D:\tools\solv"; irm https://raw.githubusercontent.com/sbularca/solventius-harness/main/install.ps1 | iex`
-  - Linux / macOS: `curl -fsSL https://raw.githubusercontent.com/sbularca/solventius-harness/main/install.sh | SOLV_INSTALL_DIR="$HOME/tools/solv" sh`
+  - Windows: `$env:SOLV_INSTALL_DIR = "D:\tools\solv"; irm https://raw.githubusercontent.com/jovianindustries/solventius-harness/main/install.ps1 | iex`
+  - Linux / macOS: `curl -fsSL https://raw.githubusercontent.com/jovianindustries/solventius-harness/main/install.sh | SOLV_INSTALL_DIR="$HOME/tools/solv" sh`
 - **Update:** `solv --update` or `/update`, then `/restart`. It checks the SHA-256, keeps `.solv`, and adds the folder to `PATH` if missing.
   solv tells you at start when a release is out (`check_for_updates`).
 - **Nightly builds:** `solv --update nightly` installs the newest GitHub pre-release. Can have bugs; the next normal `--update` replaces it.
 
 **By hand:**
 
-1. Download and unzip the zip for your system from [releases](https://github.com/sbularca/solventius-harness/releases/latest), for example into `C:\solv` or `~/solv`.
+1. Download and unzip the zip for your system from [releases](https://github.com/jovianindustries/solventius-harness/releases/latest), for example into `C:\solv` or `~/solv`.
 2. Linux / macOS: `chmod +x solv`. macOS, if blocked: `xattr -d com.apple.quarantine solv`, then `codesign --force --sign - solv` (unsigned; Apple Silicon stops unsigned programs).
 3. Check it: `solv --selftest`. Every line must say `PASS` or `SKIP`.
 4. Add the **folder** to `PATH` (don't copy or link the program; its settings live in `.solv` next to it):

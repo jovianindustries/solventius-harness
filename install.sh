@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-repo="sbularca/solventius-harness"
+repo="jovianindustries/solventius-harness"
 dir="${SOLV_INSTALL_DIR:-$HOME/solv}"
 
 fail() {
