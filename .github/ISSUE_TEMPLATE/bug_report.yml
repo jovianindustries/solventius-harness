@@ -1,0 +1,113 @@
+name: Bug report
+description: Something in solv does not work as the wiki says.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Please fill in every field: reports without the version, the steps or the log are closed.
+        Security problems: do not open an issue, see [SECURITY.md](https://github.com/jovianindustries/solventius-harness/blob/main/SECURITY.md).
+  - type: input
+    id: version
+    attributes:
+      label: solv version
+      description: Output of `solv --version`.
+      placeholder: "0.21.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows x64
+        - Linux x64
+        - Linux x64 (musl / Alpine)
+        - macOS arm64
+        - macOS x64
+    validations:
+      required: true
+  - type: dropdown
+    id: backend
+    attributes:
+      label: Model server or API
+      options:
+        - llama.cpp (llama-server)
+        - llama-swap
+        - Ollama
+        - LM Studio
+        - vLLM
+        - NInfer
+        - Other OpenAI-compatible server
+        - Claude API
+        - Gemini API
+        - OpenAI API
+        - Not related to a model
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Model
+      description: The model id from `/model`, and its context size if you set one.
+      placeholder: "qwen3:8b, context 32768"
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Session mode
+      options:
+        - Manual
+        - Plan
+        - Edit
+        - Auto
+        - Full
+        - Restricted
+        - Not relevant
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: What you typed or did, in order.
+      placeholder: |
+        1. Start `solv` in a folder with …
+        2. Type …
+        3. …
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected, and what happened instead
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: |
+        Set `"enable_logging": true` in `.solv/settings.json`, repeat the steps, then paste the relevant part of the newest file in `.solv/logs/`.
+        Check it first: it contains your prompts and the files the model read.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: selftest
+    attributes:
+      label: solv --selftest
+      description: Output of `solv --selftest`.
+      render: text
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I reproduced this myself on the version above.
+          required: true
+        - label: I searched the existing issues and the wiki's Troubleshooting page.
+          required: true

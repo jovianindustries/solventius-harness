@@ -1,0 +1,35 @@
+name: Feature request
+description: Something solv should do, or do differently.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        solv is a one-person project focused on local models and game development. Not every request fits; a clear problem helps most.
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What you try to do, and what gets in the way today.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: Your idea
+      description: How solv could solve it. Optional.
+  - type: input
+    id: setup
+    attributes:
+      label: Your setup
+      description: Model server or API, model, operating system.
+      placeholder: "llama.cpp, qwen3:8b, Windows"
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched the existing issues and the wiki.
+          required: true

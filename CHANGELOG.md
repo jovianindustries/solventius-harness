@@ -5,6 +5,13 @@ Versions follow [Semantic Versioning](https://semver.org/); before 1.0 any relea
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-01
+
+### Changed
+- Solventius Harness is now open source under the Apache License 2.0 (it was freeware: no selling, no modifying).
+- When an OpenAI, Anthropic or Gemini backend lists no models, the warning now says why: the HTTP status and the start of the server's answer (for example `HTTP 429: … rate_limit_exceeded`), or the network error.
+- OpenAI `gpt-6-luna` now gets its full 1,050,000-token context (it was 272,000).
+
 ## [0.20.1] - 2026-11-30
 
 ### Added
@@ -693,3 +700,4 @@ First public demo build.
 [0.19.1]: https://github.com/jovianindustries/solventius-harness/releases/tag/v0.19.1
 [0.20.0]: https://github.com/jovianindustries/solventius-harness/releases/tag/v0.20.0
 [0.20.1]: https://github.com/jovianindustries/solventius-harness/releases/tag/v0.20.1
+[0.21.0]: https://github.com/jovianindustries/solventius-harness/releases/tag/v0.21.0

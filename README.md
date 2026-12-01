@@ -20,7 +20,7 @@ All 890 trials are public: [solv](https://hub.harborframework.com/jobs/1df9e296-
 [Benchmarks](https://github.com/jovianindustries/solventius-harness/wiki/Benchmarks).
 
 > **Open source, [Apache 2.0](LICENSE).** Free to use, change and share, at home or at work.
-> Source code: [`source/`](source/) (updated with each release; branch `nightly` for the nightly build). Issues welcome, pull requests are off.
+> Source code: [`source/`](source/) (updated with each release; branch `nightly` for the nightly build). Issues welcome, pull requests are off. Security problems: [SECURITY.md](SECURITY.md).
 > Full documentation: the **[wiki](https://github.com/jovianindustries/solventius-harness/wiki)**.
 
 A self-contained .NET terminal (no need for a .NET install) coding assistant for **local language models** and the **Claude**, **Gemini** and **OpenAI** APIs. It runs preinstalled from any location, USB stick included, and it is tested on low-end machines.  

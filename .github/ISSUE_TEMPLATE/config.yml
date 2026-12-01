@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Documentation (wiki)
+    url: https://github.com/jovianindustries/solventius-harness/wiki
+    about: Install, configuration, commands, troubleshooting.
+  - name: Report a security problem
+    url: https://github.com/jovianindustries/solventius-harness/security/advisories/new
+    about: Report it privately, not as an issue.
