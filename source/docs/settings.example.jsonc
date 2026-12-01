@@ -1,0 +1,244 @@
+// Solventius Harness: every setting, with an example and a reason to use it.
+//
+// THIS FILE IS A REFERENCE. THE HARNESS DOES NOT READ IT.
+// Your real file is .solv/settings.json, in the folder next to the program.
+// Copy only the parts you need into that file, and leave out every comment:
+// settings.json is plain JSON, and a comment there stops the file from loading.
+//
+// All names, addresses and models below are made up. Replace them with your own.
+// Only the three cloud addresses (Gemini, Claude, OpenAI) are real, because they must be.
+// You need almost none of this. One backend is enough to start:
+//   { "user_settings": { "backends": [ { "id": "home", "endpoint": "http://localhost:8080/" } ] } }
+{
+  // Your settings. This is the section you edit.
+  "user_settings": {
+
+    // ---- Model servers ------------------------------------------------------------------
+    // Each backend is one server. At start the harness gives each one 5 seconds to answer,
+    // finds out what kind of server it is, and adds its models to /model.
+    // Why several: you can switch between a local model and a cloud model in one session.
+    "backends": [
+      {
+        // Smallest form: a name and an address. The server type is detected.
+        // id: your name for the server, shown in /model and in the prompt.
+        "id": "home-pc",
+        // endpoint: the server's ROOT address, ending in "/". Do not add v1/chat/completions.
+        "endpoint": "http://localhost:8080/"
+      },
+      {
+        // A second local server, on another computer.
+        "id": "garage-gpu",
+        "endpoint": "http://192.0.2.10:11434/",
+        // type: skips detection. Use it when detection guesses wrong or the server is slow to answer.
+        // Values (any case): llama-swap, llama.cpp, ollama, lmstudio, vllm, ninfer,
+        // gemini, anthropic, openai, generic. An unknown value gives a warning, then detection runs.
+        // openai = api.openai.com only. For other OpenAI-compatible services (Berget.ai and others)
+        // use generic or its other name openai-compatible.
+        "type": "ollama"
+      },
+      {
+        // A server that needs a key, for example a shared vLLM server behind a password.
+        "id": "team-server",
+        "endpoint": "https://models.example.invalid/",
+        "type": "vllm",
+        // api_key_env: the NAME of an environment variable that holds the key.
+        // Never put the key itself here. This file is easy to share by accident.
+        "api_key_env": "MY_TEAM_SERVER_KEY",
+        // key_command: a command that prints the key, for a password manager. Used when the variable is not set.
+        // Then the key saved by /setup in .solv/.credentials (readable only by you) is tried.
+        "key_command": "op read op://Private/team-server/credential"
+      },
+      {
+        // Cloud: Gemini. The free tier is the easiest way to try the harness without a GPU.
+        // On the free tier Google may use your prompts, so do not use it on private code.
+        "id": "gemini",
+        "endpoint": "https://generativelanguage.googleapis.com/v1beta/openai/",
+        "api_key_env": "GEMINI_API_KEY",
+        // compact_at: compact the conversation at this prompt size (tokens), for all models here.
+        // Why: every cloud request pays for the whole prompt, so this caps the cost per request.
+        // A value above the usable context is ignored with a warning.
+        "compact_at": 150000
+      },
+      {
+        // Cloud: Claude. Create the key inside a workspace in the Claude Console.
+        "id": "claude",
+        "endpoint": "https://api.anthropic.com/",
+        "api_key_env": "ANTHROPIC_API_KEY",
+        "compact_at": 150000
+      },
+      {
+        // Cloud: OpenAI.
+        "id": "openai",
+        "endpoint": "https://api.openai.com/v1/",
+        "api_key_env": "OPENAI_API_KEY",
+        "compact_at": 150000
+      }
+    ],
+
+    // ---- Per-model overrides ------------------------------------------------------------
+    // Optional. Use these when a server reports a wrong value, or to add a model no server lists.
+    "user_models": [
+      {
+        // Override for a model that a backend above already lists. The id must match exactly.
+        // id: the model name your server expects.
+        "id": "example-coder-14b",
+        // context_size: the context the server really runs this model with.
+        // Why: it wins over the server's value. If nothing is known, the harness uses 16384.
+        "context_size": 32768,
+        // max_tokens: the longest answer, INCLUDING the model's thinking.
+        // A large value is fine: it is lowered on a request when the conversation leaves less room.
+        // It must be smaller than context_size, or it is ignored with an error.
+        // Why: the server's default is often 8192 or less, which cuts off long answers.
+        "max_tokens": 8192,
+        // compact_at: same as on a backend, for this model only. It wins over the backend value.
+        "compact_at": 24000,
+        // vision: true or false turns image input on or off, and wins over what the server reports.
+        // Leave it out to use the server's value. When that is unknown, images are sent.
+        "vision": false,
+        // parallel_tool_calls: true or false sends or leaves out parallel_tool_calls for this model. Leave it out to follow batch_tool_calls.
+        "parallel_tool_calls": true,
+        // stream: false turns streaming off for this model only (for a server whose streaming is broken). Leave it out to follow stream.
+        "stream": true
+      },
+      {
+        // A model no backend lists: give it its own endpoint.
+        // Why: a server that has no model list, or one you use for a single model.
+        "id": "example-vision-8b",
+        "endpoint": "http://192.0.2.20:8000/",
+        "context_size": 16384,
+        "vision": true
+      }
+    ],
+
+    // Same as compact_at above, for every model without its own value.
+    // Order: model, then backend, then this one. Not set: 95 % of the usable context.
+    "compact_at": 100000,
+
+    // true: compact by itself near the limit.
+    // false: only /compact, and once after a "context too long" error.
+    // Why false: you want to decide what stays in the conversation.
+    "auto_compact": true,
+
+    // Seconds to wait for one answer. Raise it for big local models that start slowly.
+    "request_timeout": 600,
+
+    // ---- Instructions -------------------------------------------------------------------
+    // Sent at the start of every conversation. For rules about a project, use AGENTS.md instead.
+    "system_prompt": "You are a terse AI assistant",
+
+    // ---- Web search ---------------------------------------------------------------------
+    // The web_search tool needs a search server of your own. Default: 4get at http://localhost:8888. An empty list returns an error.
+    // id: "4get" or "searXNG". endpoint: NO trailing "/" here, unlike the backends.
+    // SearXNG needs json under search: formats: in its settings.yml.
+    "search_providers": [
+      { "id": "4get", "endpoint": "http://localhost:8081" },
+      { "id": "searXNG", "endpoint": "http://192.0.2.30:8888" }
+    ],
+    // The id from the list above. Unknown or not set: the first in the list.
+    "active_search_provider": "4get",
+
+    // ---- What you see -------------------------------------------------------------------
+    // Show the model's thinking text. Why: to see how it reached an answer.
+    "show_reasoning": false,
+    // Show what each tool returned to the model. Why: to debug a tool or a prompt.
+    "show_tool_response": false,
+    // Write a log file and a session transcript to .solv/logs/. Why: to report a problem. The transcript holds prompts and file contents.
+    "enable_logging": false,
+    // At start, ask GitHub if a newer solv release exists (at most 20 times a day). Install it with /update or --update.
+    "check_for_updates": true,
+    // At start, delete saved sessions (.solv/history) and log files not changed for this many days. 0 = keep them forever.
+    "cleanup_period_days": 30,
+    // false = conversations are not saved to .solv/history (no --resume, /resume, /continue for them; titles are not made).
+    "save_sessions": true,
+    // true = for files under NDA: web_fetch, web_search and MCP tools ask first in every mode (a pre-approved sub-agent is refused), conversations are not saved, no logs or sub-agent logs are written, saved shell output is deleted at exit.
+    "private": false,
+    // Session mode at start: Manual, Plan, Edit, Auto or Restricted. Full cannot be saved (use /session-mode full). An unknown value starts in Auto with a warning.
+    "default_session_mode": "Auto",
+    // Auto mode: the model that checks shell commands that are not plainly read-only (allow or ask you).
+    // "" = the session model. A model id = that model. "off" = no check, every such command asks.
+    // Why a different model: a small one on another server also writes session titles, checks all shell commands of one reply
+    // at the same time, and keeps the main model's cache. If it fails, solv warns once and uses the session model.
+    "classifier_model": "",
+    // shell_judge_model: the old name of classifier_model. Still read when classifier_model is empty. Rename it.
+    "shell_judge_model": "",
+    // Ask the model to request independent reads and searches in one reply: a system prompt line, plus parallel_tool_calls on
+    // OpenAI-style servers. Why: fewer model steps per turn. A server that rejects the field gets it turned off for that model until restart.
+    "batch_tool_calls": true,
+    // Show the answer while the model writes it (server-sent events). Why: a slow local model otherwise looks frozen, and Esc can stop a bad answer early.
+    // false = wait for the whole answer, as before. Classifier, titles, compaction, /btw and sub-agents never stream.
+    "stream": true,
+    // true = after each round of tool calls the model sees how full its context is ("context: 12,847 / 32,768 tokens (39 %)"), with a hint above 70 %. An experiment for small local models (B25).
+    "context_use_note": false,
+    // tool_search: when MCP servers add more than this many tools, their schemas are sent by name only and the model loads them when needed. Rarely used built-in tools (cron) are always loaded this way. 0 = never defer, send every schema in full.
+    "defer_tools_above": 10,
+    // Ring the terminal bell when a turn ends or a prompt waits, if this many seconds passed since your last input. Not inside herdr (it has its own bell). 0 = never.
+    "notify_after_seconds": 30,
+    // false = the model cannot start sub-agents: spawn_agent and its system prompt part are left out. /sub-agents on|off switches it.
+    "sub_agents": true,
+    // false = no memory tool: the model cannot save memories and does not see their titles.
+    // Memories live in .solv/memory: next to solv.exe (global) or in the workspace (workspace).
+    "memory": true,
+    // A memory file holds at most this many tokens (about 4 characters each), then a new file starts.
+    // Why: the model reads one small file when a memory title looks relevant, not all memories.
+    "memory_file_tokens": 1000,
+    // The model of the generate_image tool (OpenAI-style /v1/images/generations). Images go to .solv/images in the workspace.
+    // "" = the first model whose server lists image output. A model id = that model. "off" = no generate_image tool.
+    // Why: image models are hidden from /model; without one (and with "") the model does not see the tool.
+    "image_model": "",
+
+    // ---- Web UI (solv --web) ------------------------------------------------------------
+    // 127.0.0.1: this computer only. 0.0.0.0: all addresses (LAN, Tailscale). Or one IP.
+    // The page can run commands, so open it only on networks you trust.
+    "web_bind": "127.0.0.1",
+    "web_port": 8787,
+    // solv --web-only quits after this many minutes with no browser open, when it waits for you and no sub-agent runs.
+    // The conversation stays saved: solv --resume opens it again. 0 = never.
+    "web_idle_minutes": 30,
+
+    // ---- MCP servers (apps and programs that give the model more tools) -----------------
+    // An object keyed by name. The inner part matches the "mcpServers" snippets in app docs: paste one here.
+    // /mcp add (terminal) or the MCP tab in the web UI settings write this for you.
+    // HTTP (an app with a built-in server): url, headers. A program solv starts: command, args, env.
+    // ${NAME} in url, headers, args and env = an environment variable, or a token saved by /mcp add in .solv/.credentials.
+    // Never put a token here directly.
+    // enabled_tools: only these tools reach the model (null or [] = all). Why: small models choose badly from many tools.
+    // read_only: true = never ask before a call. Default false: asks in Manual and Edit mode, blocked in Plan mode.
+    // disabled: true = keep it here but do not connect. timeout_seconds: per request (default 120). type: ignored (for pasted snippets).
+    // Tools are named <server>__<tool>. They are not limited to the workspace.
+    "mcp_servers": {
+      "unity": {
+        "type": null,
+        "url": "http://localhost:8090/mcp",
+        "headers": null,
+        "command": null,
+        "args": null,
+        "env": null,
+        "enabled_tools": null,
+        "read_only": false,
+        "disabled": false,
+        "timeout_seconds": 120
+      },
+      "playwright": {
+        "command": "npx",
+        "args": ["-y", "@playwright/mcp@latest"],
+        "env": { "EXAMPLE_TOKEN": "${EXAMPLE_TOKEN}" },
+        "enabled_tools": ["browser_navigate", "browser_snapshot"]
+      }
+    }
+  },
+
+  // Written by the harness. You can leave this section out; it comes back by itself.
+  "app_state": {
+    // The model you last picked with /model.
+    "active_model": "example-coder-14b",
+    // What you set with /thinking, per model id. level depends on the model.
+    "model_thinking": {
+      "example-coder-14b": { "enabled": true, "level": "high" },
+      "example-vision-8b": { "enabled": false, "level": null }
+    },
+    // What you set with /auto-compact, per model id. Overrides auto_compact for that model.
+    "model_auto_compact": {
+      "example-coder-14b": false
+    }
+  }
+}

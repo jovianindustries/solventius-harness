@@ -1,0 +1,374 @@
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+using SolventiusHarness.Core;
+
+namespace SolventiusHarness.Backend;
+
+public class OpenAi(string? apiKey) : IInferenceBackend
+{
+    public const string Host = "api.openai.com";
+    private const string ResponsesPath = "/v1/responses";
+    private const string ModelsPath = "/v1/models";
+    private static readonly string[] ChatPrefixes = ["gpt-", "chatgpt-", "o1", "o3", "o4"];
+    private static readonly string[] NonChatParts = ["audio", "realtime", "tts", "transcribe", "image", "search", "embedding", "instruct"];
+    private static readonly string[] OSeriesLevels = ["low", "medium", "high"];
+    private static readonly string[] Gpt5Levels = ["minimal", "low", "medium", "high"];
+    private static readonly string[] Gpt5PointLevels = ["none", "low", "medium", "high", "xhigh"];
+
+    public BackendType Type { get; } = BackendType.OpenAi;
+    public string? ModelListError { get; private set; }
+
+    public Task<int?> GetCtxSizeAsync(HttpClient httpClient, string id, CancellationToken ct)
+    {
+        return Task.FromResult(KnownContextSize(id));
+    }
+
+    public async Task<AppModelInfo> GetAppModelInfoAsync(HttpClient httpClient, string id, CancellationToken ct)
+    {
+        var models = await GetAppModelInfoListAsync(httpClient, ct);
+        return models.Find(m => m.Id == id) ?? new AppModelInfo { Id = id };
+    }
+
+    public async Task<List<AppModelInfo>> GetAppModelInfoListAsync(HttpClient httpClient, CancellationToken ct)
+    {
+        ModelListError = null;
+        var list = await BackendHttp.GetJsonAsync(httpClient, ModelsPath, Json.Api.ServerModelDataSet, ct, AddApiKey, error => ModelListError = error);
+        return list?.Data?
+            .Where(m => IsChatModel(m.Id))
+            .Select(m => ToAppModelInfo(m.Id!))
+            .ToList() ?? [];
+    }
+
+    public async Task<ChatResult> SendChatAsync(HttpClient httpClient, ChatRequest request, ModelThinking? thinking, CancellationToken ct, IChatStream? stream = null)
+    {
+        try
+        {
+            var json = BuildRequest(request, thinking);
+            if (stream is not null)
+            {
+                json["stream"] = true;
+            }
+            using var message = new HttpRequestMessage(HttpMethod.Post, ResponsesPath) { Content = new StringContent(json.ToJsonString(), Encoding.UTF8, "application/json") };
+            AddApiKey(message);
+            var completion = stream is null ? HttpCompletionOption.ResponseContentRead : HttpCompletionOption.ResponseHeadersRead;
+            using HttpResponseMessage resp = await httpClient.SendAsync(message, completion, ct);
+            if (stream is not null && resp.IsSuccessStatusCode && BackendHttp.IsEventStream(resp))
+            {
+                return await BackendHttp.ReadStreamAsync(resp, new OpenAiResponsesStream(stream), BackendHttp.IdleTimeout(httpClient), "Bad response (no output)", ct);
+            }
+            string text = await resp.Content.ReadAsStringAsync(ct);
+
+            if (!resp.IsSuccessStatusCode)
+            {
+                return RateLimit.Failure(resp, text);
+            }
+
+            var response = ParseResponse(text);
+            return response is null
+                ? new ChatResult(null, $"Bad response (no output): {text}")
+                : new ChatResult(response);
+        }
+        catch (OperationCanceledException e) when (!ct.IsCancellationRequested)
+        {
+            return new ChatResult(null, "Request timed out. Raise request_timeout in settings.json if the model needs longer.", null, e);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            return new ChatResult(null, $"Request failed: {e.Message}", null, e);
+        }
+    }
+
+    public static JsonObject BuildRequest(ChatRequest request, ModelThinking? thinking)
+    {
+        var instructions = new List<string>();
+        var input = new JsonArray();
+
+        foreach (var message in request.Messages ?? [])
+        {
+            if (message.Role == Role.System)
+            {
+                instructions.Add(message.Content ?? "");
+                continue;
+            }
+
+            if (message.Role == Role.Tool)
+            {
+                input.Add((JsonNode)new JsonObject { ["type"] = "function_call_output", ["call_id"] = message.ToolCallId, ["output"] = message.Content ?? "" });
+                if (message.Images is { Count: > 0 } toolImages)
+                {
+                    var imageParts = new JsonArray { (JsonNode)new JsonObject { ["type"] = "input_text", ["text"] = OpenAiChat.ToolImagesText } };
+                    foreach (var image in toolImages)
+                    {
+                        imageParts.Add((JsonNode)new JsonObject { ["type"] = "input_image", ["image_url"] = image.DataUrl });
+                    }
+                    input.Add((JsonNode)new JsonObject { ["role"] = Role.User, ["content"] = imageParts });
+                }
+                continue;
+            }
+
+            if (message.Role != Role.Assistant)
+            {
+                if (message.Images is { Count: > 0 })
+                {
+                    var parts = new JsonArray();
+                    if (!string.IsNullOrEmpty(message.Content))
+                    {
+                        parts.Add((JsonNode)new JsonObject { ["type"] = "input_text", ["text"] = message.Content });
+                    }
+                    foreach (var image in message.Images)
+                    {
+                        parts.Add((JsonNode)new JsonObject { ["type"] = "input_image", ["image_url"] = image.DataUrl });
+                    }
+                    input.Add((JsonNode)new JsonObject { ["role"] = Role.User, ["content"] = parts });
+                    continue;
+                }
+                input.Add((JsonNode)new JsonObject { ["role"] = Role.User, ["content"] = message.Content ?? "" });
+                continue;
+            }
+
+            if (message.ResponseItems is { Count: > 0 })
+            {
+                foreach (var item in message.ResponseItems)
+                {
+                    input.Add(JsonNode.Parse(item.GetRawText()));
+                }
+                continue;
+            }
+
+            if (!string.IsNullOrEmpty(message.Content))
+            {
+                input.Add((JsonNode)new JsonObject { ["role"] = Role.Assistant, ["content"] = message.Content });
+            }
+            foreach (var call in message.ToolCalls ?? [])
+            {
+                input.Add((JsonNode)new JsonObject
+                {
+                    ["type"] = "function_call",
+                    ["call_id"] = call.Id,
+                    ["name"] = call.Function?.Name,
+                    ["arguments"] = string.IsNullOrWhiteSpace(call.Function?.Arguments) ? "{}" : call.Function.Arguments,
+                });
+            }
+        }
+
+        var body = new JsonObject
+        {
+            ["model"] = request.Model,
+            ["input"] = input,
+            ["store"] = false,
+            ["include"] = new JsonArray("reasoning.encrypted_content"),
+        };
+        if (instructions.Count > 0)
+        {
+            body["instructions"] = string.Join("\n\n", instructions);
+        }
+        if (request.MaxTokens != null)
+        {
+            body["max_output_tokens"] = request.MaxTokens;
+        }
+
+        if (request.Tools is { Count: > 0 })
+        {
+            var tools = new JsonArray();
+            foreach (var tool in request.Tools)
+            {
+                tools.Add((JsonNode)new JsonObject
+                {
+                    ["type"] = "function",
+                    ["name"] = tool.Function?.Name,
+                    ["description"] = tool.Function?.Description,
+                    ["parameters"] = tool.Function?.Parameters?.DeepClone() ?? new JsonObject { ["type"] = "object" },
+                    ["strict"] = false,
+                });
+            }
+            body["tools"] = tools;
+        }
+        if (request.ToolChoice == "none")
+        {
+            body["tool_choice"] = "none";
+        }
+
+        var effort = Effort(request.Model, thinking);
+        if (effort != null)
+        {
+            body["reasoning"] = new JsonObject { ["effort"] = effort };
+        }
+
+        return body;
+    }
+
+    public static ChatResponse? ParseResponse(string text)
+    {
+        var root = JsonNode.Parse(text);
+        if (root?["output"] is not JsonArray output)
+        {
+            return null;
+        }
+
+        var reply = new StringBuilder();
+        var reasoning = new StringBuilder();
+        var items = new List<JsonElement>();
+        var toolCalls = new List<ToolCall>();
+        foreach (var item in output)
+        {
+            if (item is null)
+            {
+                continue;
+            }
+            items.Add(JsonDocument.Parse(item.ToJsonString()).RootElement.Clone());
+            switch ((string?)item["type"])
+            {
+                case "message":
+                    foreach (var part in item["content"] as JsonArray ?? [])
+                    {
+                        switch ((string?)part?["type"])
+                        {
+                            case "output_text":
+                                reply.Append((string?)part["text"]);
+                                break;
+                            case "refusal":
+                                reply.Append($"(The model declined this request: {(string?)part["refusal"]})");
+                                break;
+                        }
+                    }
+                    break;
+                case "reasoning":
+                    foreach (var part in item["summary"] as JsonArray ?? [])
+                    {
+                        reasoning.Append((string?)part?["text"]);
+                    }
+                    break;
+                case "function_call":
+                    toolCalls.Add(new ToolCall
+                    {
+                        Id = (string?)item["call_id"],
+                        Type = "function",
+                        Function = new FunctionCall { Name = (string?)item["name"], Arguments = (string?)item["arguments"] ?? "{}" },
+                    });
+                    break;
+            }
+        }
+
+        var finishReason = (string?)root["status"] == "incomplete"
+            ? (string?)root["incomplete_details"]?["reason"] == "max_output_tokens" ? "length" : "incomplete"
+            : toolCalls.Count > 0 ? "tool_calls" : "stop";
+
+        var usage = root["usage"];
+        return new ChatResponse
+        {
+            Id = (string?)root["id"],
+            Model = (string?)root["model"],
+            Usage = new Usage
+            {
+                PromptTokens = (int?)usage?["input_tokens"],
+                CompletionTokens = (int?)usage?["output_tokens"],
+                TotalTokens = (int?)usage?["total_tokens"],
+                PromptTokensDetails = new PromptTokensDetails { CachedTokens = (int?)usage?["input_tokens_details"]?["cached_tokens"] },
+            },
+            Choices =
+            [
+                new Choice
+                {
+                    Index = 0,
+                    FinishReason = finishReason,
+                    Message = new Message
+                    {
+                        Role = Role.Assistant,
+                        Content = reply.ToString(),
+                        ReasoningContent = reasoning.Length > 0 ? reasoning.ToString() : null,
+                        ToolCalls = toolCalls.Count > 0 ? toolCalls : null,
+                        ResponseItems = items.Count > 0 ? items : null,
+                    },
+                },
+            ],
+        };
+    }
+
+    public static bool IsChatModel(string? id)
+    {
+        return !string.IsNullOrEmpty(id)
+            && ChatPrefixes.Any(p => id.StartsWith(p, StringComparison.Ordinal))
+            && !NonChatParts.Any(p => id.Contains(p, StringComparison.Ordinal));
+    }
+
+    public static int? KnownContextSize(string id)
+    {
+        if (id.StartsWith("gpt-6-luna", StringComparison.Ordinal))
+        {
+            return 1050000;
+        }
+        if (id.StartsWith("gpt-5", StringComparison.Ordinal))
+        {
+            return 272000;
+        }
+        if (id.StartsWith("gpt-4.1", StringComparison.Ordinal))
+        {
+            return 1047576;
+        }
+        if (id.StartsWith("gpt-4o", StringComparison.Ordinal))
+        {
+            return 128000;
+        }
+        if (id.StartsWith("o1", StringComparison.Ordinal) || id.StartsWith("o3", StringComparison.Ordinal) || id.StartsWith("o4", StringComparison.Ordinal))
+        {
+            return 200000;
+        }
+        return 272000;
+    }
+
+    public static List<string>? KnownThinkingLevels(string? id)
+    {
+        if (string.IsNullOrEmpty(id))
+        {
+            return null;
+        }
+        if (id.StartsWith("gpt-5.", StringComparison.Ordinal))
+        {
+            return [.. Gpt5PointLevels];
+        }
+        if (id == "gpt-5" || id.StartsWith("gpt-5-", StringComparison.Ordinal))
+        {
+            return [.. Gpt5Levels];
+        }
+        if (id.StartsWith("o1", StringComparison.Ordinal) || id.StartsWith("o3", StringComparison.Ordinal) || id.StartsWith("o4", StringComparison.Ordinal))
+        {
+            return [.. OSeriesLevels];
+        }
+        return null;
+    }
+
+    private static string? Effort(string? model, ModelThinking? thinking)
+    {
+        if (thinking?.Enabled == false)
+        {
+            var levels = KnownThinkingLevels(model);
+            return levels?.Contains("none") == true ? "none"
+                : levels?.Contains("minimal") == true ? "minimal"
+                : null;
+        }
+        return string.IsNullOrEmpty(thinking?.Level) ? null : thinking.Level;
+    }
+
+    private void AddApiKey(HttpRequestMessage message)
+    {
+        if (!string.IsNullOrEmpty(apiKey))
+        {
+            message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+        }
+    }
+
+    private static AppModelInfo ToAppModelInfo(string id)
+    {
+        var levels = KnownThinkingLevels(id);
+        return new AppModelInfo
+        {
+            Id = id,
+            Features = new AppModelFeatures { ToolCalling = true, Thinking = levels != null, ThinkingLevels = levels },
+            InputSupport = new AppModelInputSupport { Text = true },
+            OutputSupport = new AppModelOutputSupport { Text = true },
+        };
+    }
+}

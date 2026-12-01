@@ -1,0 +1,145 @@
+namespace SolventiusHarness.UI.LineEditor;
+
+public record Completion(int ReplaceStart, string Typed, IReadOnlyList<CompletionItem> Items, CommandSpec? Command, bool InsertOnly = false);
+
+public class CommandCompleter(Func<IReadOnlyList<CommandSpec>> commands, Func<string?>? workspace = null)
+{
+    public const int MaxItems = 200;
+    public const int MaxScanned = 1000;
+
+    public CommandSpec? Find(string name)
+    {
+        return commands().FirstOrDefault(s => s.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+    }
+
+    public Completion? Complete(string textBeforeCursor)
+    {
+        if (MentionStart(textBeforeCursor) is { } start && workspace?.Invoke() is { } root)
+        {
+            var typed = textBeforeCursor[start..];
+            var files = Files(root, typed[1..]);
+            if (files.Count == 0 || (files.Count == 1 && files[0].Value.Equals(typed, StringComparison.OrdinalIgnoreCase)))
+            {
+                return null;
+            }
+            return new Completion(start, typed, files, null, true);
+        }
+
+        if (textBeforeCursor.Length == 0 || textBeforeCursor[0] != '/' || textBeforeCursor.Contains('\n'))
+        {
+            return null;
+        }
+
+        var specs = commands();
+        int space = textBeforeCursor.IndexOf(' ');
+        if (space < 0)
+        {
+            var typed = textBeforeCursor[1..];
+            var items = specs.Where(s => s.Name.StartsWith(typed, StringComparison.OrdinalIgnoreCase))
+                .Concat(specs.Where(s => typed.Length > 0 && !s.Name.StartsWith(typed, StringComparison.OrdinalIgnoreCase)
+                                         && s.Name.Contains(typed, StringComparison.OrdinalIgnoreCase)))
+                .Select(s => new CompletionItem("/" + s.Name, s.Description))
+                .Take(MaxItems)
+                .ToList();
+            return items.Count == 0 ? null : new Completion(0, textBeforeCursor, items, null);
+        }
+
+        var name = textBeforeCursor[1..space];
+        var spec = specs.FirstOrDefault(s => s.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+        if (spec?.Values is null)
+        {
+            return null;
+        }
+
+        var partial = textBeforeCursor[(space + 1)..];
+        var values = spec.Values(partial)
+            .Where(v => (v.Match ?? v.Value).StartsWith(partial, StringComparison.OrdinalIgnoreCase))
+            .Take(MaxItems)
+            .ToList();
+        if (values.Count == 0 || (values.Count == 1 && values[0].Value.Equals(partial, StringComparison.OrdinalIgnoreCase)))
+        {
+            return null;
+        }
+        return new Completion(space + 1, partial, values, spec);
+    }
+
+    public static int? MentionStart(string text)
+    {
+        int start = text.LastIndexOfAny([' ', '\t', '\n']) + 1;
+        return start < text.Length && text[start] == '@' ? start : null;
+    }
+
+    public static IReadOnlyList<CompletionItem> Files(string root, string partial)
+    {
+        try
+        {
+            string folder = partial.Length == 0 || partial.EndsWith('/') || partial.EndsWith(Path.DirectorySeparatorChar)
+                ? partial
+                : partial[..(partial.Length - Path.GetFileName(partial).Length)];
+            string prefix = partial[folder.Length..];
+            string fullRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+            string search = Path.GetFullPath(Path.Combine(fullRoot, folder));
+            if (!Directory.Exists(search) || !(search + Path.DirectorySeparatorChar).StartsWith(fullRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            {
+                return [];
+            }
+
+            var ignores = Core.WorkspaceIgnores.For(fullRoot, Core.AppFolder.Current);
+            string Rel(FileSystemInfo e) => Path.GetRelativePath(fullRoot, e.FullName).Replace('\\', '/');
+            return new DirectoryInfo(search).EnumerateFileSystemInfos()
+                .Where(e => e.Name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+                            && (prefix.StartsWith('.') || !e.Name.StartsWith('.'))
+                            && !e.Name.Any(char.IsWhiteSpace)
+                            && !(e is DirectoryInfo && ignores.IsSkipped(Rel(e), true))
+                            && !ignores.Blocked.Matches(Rel(e), e is DirectoryInfo))
+                .Take(MaxScanned)
+                .OrderBy(e => e is FileInfo)
+                .ThenBy(e => e.Name, StringComparer.OrdinalIgnoreCase)
+                .Take(MaxItems)
+                .Select(e => e is DirectoryInfo ? new CompletionItem($"@{folder}{e.Name}/", "folder") : new CompletionItem($"@{folder}{e.Name}", ""))
+                .ToList();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return [];
+        }
+    }
+
+    public static IReadOnlyList<CompletionItem> Directories(string partial)
+    {
+        try
+        {
+            string folder;
+            string prefix;
+            if (partial.Length == 0 || partial.EndsWith('/') || partial.EndsWith(Path.DirectorySeparatorChar))
+            {
+                folder = partial;
+                prefix = "";
+            }
+            else
+            {
+                folder = partial[..(partial.Length - Path.GetFileName(partial).Length)];
+                prefix = Path.GetFileName(partial);
+            }
+
+            var search = folder.Length == 0 ? "." : folder;
+            if (!Directory.Exists(search))
+            {
+                return [];
+            }
+
+            return Directory.EnumerateDirectories(search)
+                .Select(Path.GetFileName)
+                .Where(n => n is not null && n.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && (prefix.StartsWith('.') || !n.StartsWith('.')))
+                .Take(MaxScanned)
+                .Order(StringComparer.OrdinalIgnoreCase)
+                .Take(MaxItems)
+                .Select(n => new CompletionItem(folder + n + "/", ""))
+                .ToList();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return [];
+        }
+    }
+}

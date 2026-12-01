@@ -1,0 +1,46 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>solv</AssemblyName>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <VersionPrefix>0.2.0</VersionPrefix>
+    <VersionSuffix Condition="'$(Configuration)' == 'Debug' And '$(VersionSuffix)' == ''">dev</VersionSuffix>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <PublishTrimmed>true</PublishTrimmed>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <OptimizationPreference>Size</OptimizationPreference>
+    <IncludeWeb Condition="'$(IncludeWeb)' == ''">true</IncludeWeb>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(IncludeWeb)' == 'true'">
+    <DefineConstants>$(DefineConstants);WEB</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(IncludeWeb)' == 'true'">
+    <EmbeddedResource Include="Web/index.html;Web/*.css;Web/*.js;Icons/favicon.svg" LogicalName="SolventiusHarness.Web.%(Filename)%(Extension)" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(IncludeWeb)' != 'true'">
+    <Compile Remove="Web/**" />
+    <None Remove="Web/**" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Core/Skills/solv-guide/SKILL.md" LogicalName="SolventiusHarness.Skills.solv-guide.SKILL.md" />
+    <EmbeddedResource Include="Core/Skills/skill-creator/SKILL.md" LogicalName="SolventiusHarness.Skills.skill-creator.SKILL.md" />
+    <EmbeddedResource Include="Core/Skills/handoff/SKILL.md" LogicalName="SolventiusHarness.Skills.handoff.SKILL.md" />
+    <EmbeddedResource Include="Core/Skills/init/SKILL.md" LogicalName="SolventiusHarness.Skills.init.SKILL.md" />
+    <EmbeddedResource Include="Core/Skills/code-review/SKILL.md" LogicalName="SolventiusHarness.Skills.code-review.SKILL.md" />
+    <EmbeddedResource Include="CHANGELOG.md" LogicalName="SolventiusHarness.CHANGELOG.md" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include=".solv/settings.json" CopyToOutputDirectory="PreserveNewest" Condition="Exists('.solv/settings.json')" />
+    <Compile Remove="dev/**" />
+    <None Remove="dev/**" />
+    <Compile Remove="tests/**" />
+    <None Remove="tests/**" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Spectre.Console" Version="0.57.2" />
+    <PackageReference Include="PdfPig" Version="0.1.16" />
+  </ItemGroup>
+</Project>
