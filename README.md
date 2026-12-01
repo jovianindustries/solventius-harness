@@ -2,7 +2,7 @@
 
 # Solventius Harness
 
-> **Freeware.** Free to use, at home or at work. No selling, no modifying. See [LICENSE](LICENSE).
+> **Open source, [Apache 2.0](LICENSE).** Free to use, change and share, at home or at work.
 
 A self-contained .NET terminal (no need for a .NET install) coding assistant for **local language models** and the **Claude**, **Gemini** and **OpenAI** APIs. It runs preinstalled from any location, USB stick included, and it is tested on low-end machines.  
 Pack it on a stick with llama.cpp and a small <=9B model configured to run on CPU/GPU and you have a small debugging assistant on the go.
@@ -549,5 +549,6 @@ Third-party licences: [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 ## Licence
 
-Copyright (c) 2026 Jovian Industries. All rights reserved. Freeware for personal or business use. No selling, no
-modification. Share only the unchanged official zip, free of charge. Full terms in [LICENSE](LICENSE).
+Copyright 2026 Jovian Industries. Licensed under the [Apache License, Version 2.0](LICENSE): you may use, change and
+share it, also commercially, if you keep the copyright and [NOTICE](NOTICE) files. Versions up to 0.20.1 were freeware
+under their own licence.
