@@ -2,6 +2,23 @@
 
 # Solventius Harness
 
+### 📊 Terminal-Bench 2.0: same score, faster, cheaper
+
+solv against Harbor's reference agent **terminus-2**, same model (`gpt-6-luna`), 89 tasks, 5 attempts each:
+
+| | solv | terminus-2 | |
+|---|---|---|---|
+| Score | **62.9 %** | 62.9 % | equal |
+| Agent time, all 445 trials | **24.5 h** | 41.2 h | **41 % less** |
+| Median time per trial | **70 s** | 95 s | faster on 66 of 89 tasks |
+| Trials that hit the time limit | **13** | 32 | |
+| Tokens in / out | **195M / 4.0M** | 343M / 8.0M | **43 % / 51 % less** |
+| Model cost | **$4.75** | $8.42 | **44 % less** |
+
+All 890 trials are public: [solv](https://hub.harborframework.com/jobs/1df9e296-2ea8-4949-b030-90b059958e38) ·
+[terminus-2](https://hub.harborframework.com/jobs/e6be61a8-2681-4e2b-afb7-957aaf21f9e1). Conditions and caveats:
+[Benchmarks](https://github.com/jovianindustries/solventius-harness/wiki/Benchmarks).
+
 > **Open source, [Apache 2.0](LICENSE).** Free to use, change and share, at home or at work.
 > Source code: [`source/`](source/) (updated with each release; branch `nightly` for the nightly build). Issues welcome, pull requests are off.
 > Full documentation: the **[wiki](https://github.com/jovianindustries/solventius-harness/wiki)**.
@@ -15,9 +32,6 @@ Pack it on a stick with llama.cpp and a small <=9B model configured to run on CP
 - **Light:** one file, a low CPU and memory footprint. The machine stays free for the model.
 - **Little setup:** the first start finds your local server or takes an API key, detects the server type, lists the models and reads their context size.
 - **No cloud account needed.** It does not include a model.
-
-**Terminal-Bench 2.0:** the same score as Harbor's reference agent terminus-2 on the same model (62.9 %, 5 attempts per
-task), at about 56 % of the model cost. [Details and public trials](https://github.com/jovianindustries/solventius-harness/wiki/Benchmarks).
 
 **Features:** file tools, shell commands, session modes, plan mode, sub-agents, MCP servers, saved sessions, memory,
 `/code-review`, `/loop`, image input and generation, PDF / Office documents, skills, web search and fetch, a web UI
