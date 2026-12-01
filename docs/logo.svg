@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="512" height="512" shape-rendering="crispEdges">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="16" y2="16" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#3EE8FF"/>
+      <stop offset="0.5" stop-color="#7A8BFF"/>
+      <stop offset="1" stop-color="#C040FF"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#g)" d="M2 0h12v1h1v1h1v12h-1v1h-1v1H2v-1H1v-1H0V2h1V1h1z"/>
+  <path fill="#11121A" d="M2 1h12v1h1v12h-1v1H2v-1H1V2h1z"/>
+  <path fill="url(#g)" d="M4 4h5v1h-5zM3 5h6v1h-6zM3 6h2v1h-2zM3 7h5v1h-5zM4 8h5v1h-5zM7 9h2v1h-2zM3 10h6v1h-6zM3 11h5v1h-5z"/>
+  <rect x="10" y="11" width="3" height="1" fill="url(#g)">
+    <animate attributeName="opacity" values="1;1;0;0" keyTimes="0;0.5;0.5;1" dur="1.1s" repeatCount="indefinite"/>
+  </rect>
+</svg>

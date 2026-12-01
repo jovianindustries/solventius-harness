@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/logo.png" alt="Solventius Harness logo" width="160"></p>
+<p align="center"><img src="docs/logo.svg" alt="Solventius Harness logo" width="160"></p>
 
 # Solventius Harness
 
