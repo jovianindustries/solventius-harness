@@ -1,0 +1,6 @@
+<Solution>
+  <Folder Name="/tests/">
+    <Project Path="tests/SolventiusHarness.Tests/SolventiusHarness.Tests.csproj" />
+  </Folder>
+  <Project Path="SolventiusHarness.csproj" />
+</Solution>
