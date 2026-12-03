@@ -6,6 +6,15 @@ Versions follow [Semantic Versioning](https://semver.org/); before 1.0 any relea
 ## [Unreleased]
 
 ### Changed
+- New logo: a pixel S with a terminal cursor. The web UI tab icon uses it too.
+
+### Fixed
+- Generic backends whose model list gives `status` as text (for example Amazon Bedrock's OpenAI-compatible `bedrock-mantle` endpoint) now show their models. Before, the list stayed empty without a warning.
+- A backend with `"type": "generic"` whose model list fails now shows a warning that says why (for example `HTTP 401: … Invalid bearer token`). Before, it showed no models and no warning.
+
+## [0.21.0] - 2026-12-01
+
+### Changed
 - Solventius Harness is now open source under the Apache License 2.0 (it was freeware: no selling, no modifying).
 - When an OpenAI, Anthropic or Gemini backend lists no models, the warning now says why: the HTTP status and the start of the server's answer (for example `HTTP 429: … rate_limit_exceeded`), or the network error.
 - OpenAI `gpt-6-luna` now gets its full 1,050,000-token context (it was 272,000).
@@ -698,3 +707,4 @@ First public demo build.
 [0.19.1]: https://github.com/jovianindustries/solventius-harness/releases/tag/v0.19.1
 [0.20.0]: https://github.com/jovianindustries/solventius-harness/releases/tag/v0.20.0
 [0.20.1]: https://github.com/jovianindustries/solventius-harness/releases/tag/v0.20.1
+[0.21.0]: https://github.com/jovianindustries/solventius-harness/releases/tag/v0.21.0

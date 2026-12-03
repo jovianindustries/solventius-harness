@@ -6,6 +6,8 @@ public class GenericBackend : IInferenceBackend
 {
     public BackendType Type { get; } = BackendType.Generic;
 
+    public string? ModelListError { get; private set; }
+
     public async Task<int?> GetCtxSizeAsync(HttpClient httpClient, string id, CancellationToken ct)
     {
         var model = await BackendHttp.FindServerModelAsync(httpClient, id, ct);
@@ -19,7 +21,8 @@ public class GenericBackend : IInferenceBackend
 
     public Task<List<AppModelInfo>> GetAppModelInfoListAsync(HttpClient httpClient, CancellationToken ct)
     {
-        return BackendHttp.GetAppModelInfoListAsync(httpClient, ct);
+        ModelListError = null;
+        return BackendHttp.GetAppModelInfoListAsync(httpClient, ct, error => ModelListError = error);
     }
 
     public Task<ChatResult> SendChatAsync(HttpClient httpClient, ChatRequest request, ModelThinking? thinking, CancellationToken ct, IChatStream? stream = null)

@@ -141,9 +141,9 @@ internal static class BackendHttp
         return flat.Length <= ErrorExcerptLength ? flat : flat[..ErrorExcerptLength] + "…";
     }
 
-    internal static Task<ServerModelDataSet?> GetServerModelsAsync(HttpClient httpClient, CancellationToken ct)
+    internal static Task<ServerModelDataSet?> GetServerModelsAsync(HttpClient httpClient, CancellationToken ct, Action<string>? onError = null)
     {
-        return GetJsonAsync(httpClient, "v1/models", Json.Api.ServerModelDataSet, ct);
+        return GetJsonAsync(httpClient, "v1/models", Json.Api.ServerModelDataSet, ct, onError: onError);
     }
 
     internal static async Task<ServerModelData?> FindServerModelAsync(HttpClient httpClient, string id, CancellationToken ct)
@@ -152,9 +152,9 @@ internal static class BackendHttp
         return dataSet?.Data?.Find(m => m.Id == id);
     }
 
-    internal static async Task<List<AppModelInfo>> GetAppModelInfoListAsync(HttpClient httpClient, CancellationToken ct)
+    internal static async Task<List<AppModelInfo>> GetAppModelInfoListAsync(HttpClient httpClient, CancellationToken ct, Action<string>? onError = null)
     {
-        var dataSet = await GetServerModelsAsync(httpClient, ct);
+        var dataSet = await GetServerModelsAsync(httpClient, ct, onError);
         return dataSet?.Data?
             .Where(m => !string.IsNullOrEmpty(m.Id) && !IsNonChatType(m.ModelType))
             .Select(ToAppModelInfo)

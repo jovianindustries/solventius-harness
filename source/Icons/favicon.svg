@@ -1,13 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="156 156 712 712" width="64" height="64">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="64" height="64" shape-rendering="crispEdges">
   <defs>
-    <linearGradient id="ink" gradientUnits="userSpaceOnUse" x1="192" y1="192" x2="832" y2="832">
-      <stop offset="0" stop-color="#3ef4ff"/>
-      <stop offset="0.5" stop-color="#7a7cff"/>
-      <stop offset="1" stop-color="#c63dff"/>
+    <linearGradient id="g" x1="0" y1="0" x2="16" y2="16" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#3EE8FF"/>
+      <stop offset="0.5" stop-color="#7A8BFF"/>
+      <stop offset="1" stop-color="#C040FF"/>
     </linearGradient>
   </defs>
-  <g fill="none" stroke="url(#ink)" stroke-linejoin="miter" stroke-linecap="butt">
-    <polygon stroke-width="60" points="272,192 752,192 832,272 832,752 752,832 272,832 192,752 192,272"/>
-    <path stroke-width="92" d="M652 392 L652 340 L612 300 L412 300 L372 340 L372 472 L412 512 L612 512 L652 552 L652 684 L612 724 L412 724 L372 684 L372 632"/>
-  </g>
+  <path fill="url(#g)" d="M2 0h12v1h1v1h1v12h-1v1h-1v1H2v-1H1v-1H0V2h1V1h1z"/>
+  <path fill="#11121A" d="M2 1h12v1h1v12h-1v1H2v-1H1V2h1z"/>
+  <path fill="url(#g)" d="M4 4h5v1h-5zM3 5h6v1h-6zM3 6h2v1h-2zM3 7h5v1h-5zM4 8h5v1h-5zM7 9h2v1h-2zM3 10h6v1h-6zM3 11h5v1h-5z"/>
+  <rect x="10" y="11" width="3" height="1" fill="url(#g)"/>
 </svg>
