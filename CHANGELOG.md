@@ -5,6 +5,15 @@ Versions follow [Semantic Versioning](https://semver.org/); before 1.0 any relea
 
 ## [Unreleased]
 
+## [0.21.1] - 2026-12-03
+
+### Changed
+- New logo: a pixel S with a terminal cursor. The web UI tab icon uses it too.
+
+### Fixed
+- Generic backends whose model list gives `status` as text (for example Amazon Bedrock's OpenAI-compatible `bedrock-mantle` endpoint) now show their models. Before, the list stayed empty without a warning.
+- A backend with `"type": "generic"` whose model list fails now shows a warning that says why (for example `HTTP 401: … Invalid bearer token`). Before, it showed no models and no warning.
+
 ## [0.21.0] - 2026-12-01
 
 ### Changed
@@ -701,3 +710,4 @@ First public demo build.
 [0.20.0]: https://github.com/jovianindustries/solventius-harness/releases/tag/v0.20.0
 [0.20.1]: https://github.com/jovianindustries/solventius-harness/releases/tag/v0.20.1
 [0.21.0]: https://github.com/jovianindustries/solventius-harness/releases/tag/v0.21.0
+[0.21.1]: https://github.com/jovianindustries/solventius-harness/releases/tag/v0.21.1
