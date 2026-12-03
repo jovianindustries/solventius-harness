@@ -539,6 +539,45 @@ public class ModelCatalogTests
         Assert.Equal($"{ModelCatalog.DefaultContextSize} (default)", (await catalog.ResolveContextAsync(catalog.Find("plain")!, ct)).Label);
     }
 
+    [Fact]
+    public void Default_context_is_262k()
+    {
+        Assert.Equal(262144, ModelCatalog.DefaultContextSize);
+    }
+
+    [Theory]
+    [InlineData(null, 0, 0, 0, "262144 (default)")]
+    [InlineData(128000, 0, 0, 0, "128000 (backend)")]
+    [InlineData(128000, 300000, 0, 0, "128000 (backend)")]
+    [InlineData(null, 250000, 0, 0, "262144 (default)")]
+    [InlineData(null, 300000, 0, 0, "1000000 (default)")]
+    [InlineData(null, 0, 300000, 0, "1000000 (default)")]
+    [InlineData(null, 0, 0, 300000, "1000000 (default)")]
+    [InlineData(null, 300000, 0, 100000, "262144 (default)")]
+    public async Task Unknown_context_comes_from_the_backend_or_compact_at(int? backendContext, int backendCompactAt, int globalCompactAt, int modelCompactAt, string expected)
+    {
+        var settings = Settings(
+            [new Backends { Id = "b", Endpoint = "https://b/v1", Type = "generic", ContextSize = backendContext, CompactAt = backendCompactAt }],
+            modelCompactAt > 0 ? [new ModelConfig { Id = "m", CompactAt = modelCompactAt }] : []);
+        settings.UserSettings.CompactAt = globalCompactAt;
+        var catalog = Catalog(settings, new() { ["b"] = Handler.Json("""{"data":[{"id":"m"}]}""") });
+        await catalog.LoadAsync(TestContext.Current.CancellationToken);
+
+        var context = await catalog.ResolveContextAsync(catalog.Find("m")!, TestContext.Current.CancellationToken);
+
+        Assert.Equal(expected, context.Label);
+    }
+
+    [Fact]
+    public async Task Server_context_wins_over_the_backend_context()
+    {
+        var settings = Settings([new Backends { Id = "home", Endpoint = "http://home/", ContextSize = 128000 }]);
+        var catalog = Catalog(settings, new() { ["home"] = Handler.Json(LlamaSwapModels(("srv", 65536))) });
+        await catalog.LoadAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal("65536 (server)", (await catalog.ResolveContextAsync(catalog.Find("srv")!, TestContext.Current.CancellationToken)).Label);
+    }
+
     private const string BergetModels = """{"object":"list","data":[{"id":"mistralai/Mistral-Small-3.2-24B-Instruct-2506","object":"model","created":1759276800000,"owned_by":"mistralai","name":"Mistral-Small-3.2-24B-Instruct-2506","pricing":{"currency":"EUR","input":0.3,"output":0.3,"unit":"x"},"capabilities":{"classification":false,"embeddings":false,"formatted_output":true,"function_calling":true,"json_mode":true,"streaming":true,"vision":false},"quantization":"BF16","aliases":["mistral"],"license":"Apache 2.0","lifecycle_state":"stable","lifecycle_status":"active","model_path":"m","model_size":24,"model_type":"text","parent":null,"permission":[],"root":"m","status":{"up":true,"latency":18,"tokens_per_second":29.2},"release_date":"2025-10-01"}]}""";
 
     [Theory]

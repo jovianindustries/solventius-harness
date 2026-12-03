@@ -37,6 +37,7 @@ public enum ContextSource
 {
     Settings,
     Server,
+    Backend,
     Default
 }
 
@@ -47,7 +48,8 @@ public record ContextResolution(int Size, ContextSource Source, int? Configured,
 
 public class ModelCatalog
 {
-    public const int DefaultContextSize = 16384;
+    public const int DefaultContextSize = 262144;
+    public const int LargeContextSize = 1000000;
     public const int MaxListedModels = 30;
 
     private readonly HarnessSettings _settings;
@@ -134,9 +136,18 @@ public class ModelCatalog
     {
         int? configured = model.UserModel?.ContextSize > 0 ? model.UserModel.ContextSize : null;
         int? detected = await GetDetectedContextSizeAsync(model, ct);
+        int? backendSize = model.Backend?.Settings.ContextSize > 0 ? model.Backend.Settings.ContextSize : null;
         return configured != null ? new ContextResolution(configured.Value, ContextSource.Settings, configured, detected)
             : detected != null ? new ContextResolution(detected.Value, ContextSource.Server, configured, detected)
-            : new ContextResolution(DefaultContextSize, ContextSource.Default, configured, detected);
+            : backendSize != null ? new ContextResolution(backendSize.Value, ContextSource.Backend, configured, detected)
+            : new ContextResolution(CompactAt(model) > DefaultContextSize ? LargeContextSize : DefaultContextSize, ContextSource.Default, configured, detected);
+    }
+
+    private int CompactAt(CatalogModel model)
+    {
+        return model.UserModel?.CompactAt > 0 ? model.UserModel.CompactAt
+            : model.Backend?.Settings.CompactAt > 0 ? model.Backend.Settings.CompactAt
+            : _settings.UserSettings.CompactAt;
     }
 
     public async Task<List<Warning>> LoadAsync(CancellationToken ct)

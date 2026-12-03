@@ -123,5 +123,6 @@ public record Backends
     public string? Endpoint { get; set; }
     public string? Type { get; set; }
     public int CompactAt { get; set; }
+    public int? ContextSize { get; set; }
     public string? CostPage { get; set; }
 }

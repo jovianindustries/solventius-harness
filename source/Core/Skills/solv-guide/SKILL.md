@@ -54,7 +54,7 @@ Part 2: settings.json
 - All keys below go inside `user_settings`.
 
 Models:
-- `backends`: a list of servers. Each has `endpoint` (root address, ending in `/`), `id` (name shown in /model), `type` (skips detection: llama-swap, llama.cpp, ollama, lmstudio, vllm, ninfer, gemini, anthropic, openai, generic; `openai` = api.openai.com only, any other OpenAI-compatible service = `generic` or `openai-compatible`), `api_key_env`, `key_command`, `compact_at`, `cost_page` (billing page for /cost; filled in for Gemini, Anthropic, OpenAI when missing; "" = none).
+- `backends`: a list of servers. Each has `endpoint` (root address, ending in `/`), `id` (name shown in /model), `type` (skips detection: llama-swap, llama.cpp, ollama, lmstudio, vllm, ninfer, gemini, anthropic, openai, generic; `openai` = api.openai.com only, any other OpenAI-compatible service = `generic` or `openai-compatible`), `api_key_env`, `key_command`, `compact_at`, `context_size` (for its models whose server reports none; default 262144, or 1000000 when compact_at is above that), `cost_page` (billing page for /cost; filled in for Gemini, Anthropic, OpenAI when missing; "" = none).
 - `user_models`: optional overrides by model `id`: `context_size`, `max_tokens` (includes thinking; must be below context_size), `vision` (true or false), `parallel_tool_calls` (true or false, wins over batch_tool_calls), `stream` (false = no streaming for this model), `compact_at`, and `endpoint` (only for a model that no backend lists).
 
 Context:

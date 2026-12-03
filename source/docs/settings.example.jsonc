@@ -74,7 +74,10 @@
         "id": "openai",
         "endpoint": "https://api.openai.com/v1/",
         "api_key_env": "OPENAI_API_KEY",
-        "compact_at": 150000
+        "compact_at": 150000,
+        // context_size: for models of this backend whose server reports no context size (Amazon Bedrock does not).
+        // A model's own user_models value and the server's value win.
+        "context_size": 400000
       }
     ],
 
@@ -86,7 +89,8 @@
         // id: the model name your server expects.
         "id": "example-coder-14b",
         // context_size: the context the server really runs this model with.
-        // Why: it wins over the server's value. If nothing is known, the harness uses 16384.
+        // Why: it wins over the server's value. If nothing is known, the harness uses the backend's context_size,
+        // else 262144, or 1000000 when compact_at is above 262144.
         "context_size": 32768,
         // max_tokens: the longest answer, INCLUDING the model's thinking.
         // A large value is fine: it is lowered on a request when the conversation leaves less room.

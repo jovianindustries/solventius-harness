@@ -6,7 +6,11 @@ Versions follow [Semantic Versioning](https://semver.org/); before 1.0 any relea
 ## [Unreleased]
 
 ### Added
+- Backend setting `context_size`: the context size for its models whose server reports none, for example Amazon Bedrock. A model's own `context_size` and the server's value still win.
 - Backend setting `cost_page`: the billing page that `/cost` shows and opens, for example your AWS billing page for Bedrock. Gemini, Claude and OpenAI backends get their provider's page in `settings.json` when it is missing; a page you set yourself is kept, and `""` shows none.
+
+### Changed
+- When no context size is known, it is now 262144 (was 16384), or 1000000 when `compact_at` is above 262144. A local server with a smaller window that does not report it now fills up before compaction; set `context_size` for such models.
 
 ### Fixed
 - A backend without a model list (HTTP 404) no longer warns at start when a model in `user_models` uses its endpoint, for example Amazon Bedrock's `bedrock-runtime` with `global.amazon.ergo-1.0`. Other errors, such as a bad key, still warn.

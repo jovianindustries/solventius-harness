@@ -1,6 +1,6 @@
 # Solventius Harness: source
 
-Source of v0.21.2-dev.3, copied from the private development repo (commit `9de9e4c`).
+Source of v0.21.2-dev.4, copied from the private development repo (commit `a976eca`).
 This folder is replaced with each release (branch `main`) and each nightly build (branch `nightly`).
 Pull requests are off. Report problems as issues.
 
