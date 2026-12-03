@@ -290,9 +290,17 @@ public class ModelCatalog
             {
                 continue;
             }
-            models.Add(new CatalogModel { Id = userModel.Id, UserModel = userModel });
+            var backend = Backends.Find(b => SameEndpoint(b.Settings.Endpoint, userModel.Endpoint));
+            models.Add(new CatalogModel { Id = userModel.Id, Backend = backend, UserModel = userModel });
         }
 
         return models;
+    }
+
+    private static bool SameEndpoint(string? first, string? second)
+    {
+        return Uri.TryCreate(first, UriKind.Absolute, out Uri? a)
+            && Uri.TryCreate(second, UriKind.Absolute, out Uri? b)
+            && string.Equals(ApiRoot(a).AbsoluteUri.TrimEnd('/'), ApiRoot(b).AbsoluteUri.TrimEnd('/'), StringComparison.OrdinalIgnoreCase);
     }
 }

@@ -5,8 +5,13 @@ Versions follow [Semantic Versioning](https://semver.org/); before 1.0 any relea
 
 ## [Unreleased]
 
+## [0.21.1] - 2026-12-03
+
 ### Changed
 - New logo: a pixel S with a terminal cursor. The web UI tab icon uses it too.
+
+### Added
+- A model in `user_models` whose `endpoint` is the endpoint of a backend now uses that backend's API key and type. This lets you use models on servers without a model list, for example Amazon Bedrock's `bedrock-runtime` endpoint (`global.amazon.ergo-1.0`).
 
 ### Fixed
 - Generic backends whose model list gives `status` as text (for example Amazon Bedrock's OpenAI-compatible `bedrock-mantle` endpoint) now show their models. Before, the list stayed empty without a warning.
@@ -708,3 +713,4 @@ First public demo build.
 [0.20.0]: https://github.com/jovianindustries/solventius-harness/releases/tag/v0.20.0
 [0.20.1]: https://github.com/jovianindustries/solventius-harness/releases/tag/v0.20.1
 [0.21.0]: https://github.com/jovianindustries/solventius-harness/releases/tag/v0.21.0
+[0.21.1]: https://github.com/jovianindustries/solventius-harness/releases/tag/v0.21.1

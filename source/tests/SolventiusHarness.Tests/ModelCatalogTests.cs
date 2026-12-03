@@ -196,6 +196,23 @@ public class ModelCatalogTests
         Assert.Contains("rate_limit_exceeded", message);
     }
 
+    [Theory]
+    [InlineData("https://runtime/openai/v1")]
+    [InlineData("https://runtime/openai/")]
+    [InlineData("https://RUNTIME/openai")]
+    public async Task User_model_with_the_endpoint_of_a_backend_uses_that_backend(string userEndpoint)
+    {
+        var settings = Settings(
+            backends: [new Backends { Id = "runtime", Endpoint = "https://runtime/openai/v1", Type = "generic" }],
+            userModels: [new ModelConfig { Id = "ergo", Endpoint = userEndpoint }, new ModelConfig { Id = "other", Endpoint = "https://elsewhere/v1" }]);
+        var catalog = Catalog(settings, new() { ["runtime"] = new Handler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound))) });
+
+        await catalog.LoadAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal("runtime", catalog.Find("ergo")!.Backend?.Settings.Id);
+        Assert.Null(catalog.Find("other")!.Backend);
+    }
+
     [Fact]
     public async Task Generic_backend_without_models_says_why()
     {
