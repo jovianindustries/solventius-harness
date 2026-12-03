@@ -38,7 +38,6 @@ public record ServerModelData
     public ServerModelMeta? Meta { get; set; }
     public ServerModelCapabilities? Capabilities { get; set; }
     public ServerModelArchitecture? Architecture { get; set; }
-    public ServerModelStatus? Status { get; set; }
 }
 
 public record ServerModelMeta
@@ -56,11 +55,6 @@ public record ServerModelArchitecture
 {
     public List<string>? InputModalities { get; set; }
     public List<string>? OutputModalities { get; set; }
-}
-
-public record ServerModelStatus
-{
-    public string? Value { get; set; }
 }
 
 public class BackendProvider

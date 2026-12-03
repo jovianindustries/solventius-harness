@@ -358,6 +358,22 @@ public class BackendProviderTests
     }
 
     [Fact]
+    public async Task Generic_lists_models_whose_status_is_a_string()
+    {
+        const string bedrockJson =
+            """
+            {"data":[{"created":1775692800,"data_retention":{"allowed_modes":["none","default"],"mode":"default","source":"model_default"},
+              "id":"anthropic.claude-opus-4-7","object":"model","owned_by":"system","status":"available"}]}
+            """;
+        var provider = Provider(new StubHandler(bedrockJson), type: "generic");
+
+        await provider.GetBackendAsync(TestContext.Current.CancellationToken);
+
+        var model = Assert.Single(provider.BackendData!.AppModels!);
+        Assert.Equal("anthropic.claude-opus-4-7", model.Id);
+    }
+
+    [Fact]
     public async Task Llamacpp_vision_comes_from_input_modalities()
     {
         var json = LlamaCppJson.Replace("\"owned_by\":\"llamacpp\",", "\"owned_by\":\"llamacpp\",\"architecture\":{\"input_modalities\":[\"text\",\"image\"],\"output_modalities\":[\"text\"]},");

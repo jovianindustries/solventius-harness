@@ -253,6 +253,10 @@ public class ModelCatalog
             {
                 warnings.Add(Warning.BackendNotDetected(name));
             }
+            else if (inference.ModelListError is { } error)
+            {
+                warnings.Add(Warning.BackendHasNoModels(name, error));
+            }
         }
 
         return (new ConnectedBackend { Settings = entry, HttpClient = httpClient, Inference = inference }, models, warnings);

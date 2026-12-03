@@ -16,7 +16,8 @@ Files in `terminal-bench/`:
 - `run.sh` — runs a job inside WSL. `run.sh -h` lists the options.
 - `pull-images.sh` — pulls every task image first (4 at a time, 4 tries each).
 - `compare.py` — score, 95 % range, and A vs B per task.
-- `full-run.sh` — the whole comparison unattended: starts Docker if needed, pulls images, solv, terminus-2, compare (`~/bench-jobs/full-run.log`, `~/bench-jobs/compare.txt`). Windows task `solv-terminal-bench` runs it once (scheduled 2026-11-29 03:00).
+- `full-run.sh` — the whole comparison unattended: starts Docker if needed, pulls images, solv, terminus-2, compare (`~/bench-jobs/full-run.log`, `~/bench-jobs/compare.txt`).
+- `subset-run.sh` — local tuning run of the 19 tasks in `subset.txt`, 2 attempts, one at a time, compared with the last solv run of the same model (`~/bench-jobs/subset-run.log`, `~/bench-jobs/subset-compare.txt`). The tasks are from the gpt-6-luna k=5 run: solv solved 1–4 of 5, or solv and terminus-2 differed by 2 or more. Tuning only, not for published numbers.
 
 ### One-time setup (done 2026-11-28 on this PC)
 

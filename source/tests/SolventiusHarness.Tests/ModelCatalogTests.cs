@@ -197,6 +197,59 @@ public class ModelCatalogTests
     }
 
     [Fact]
+    public async Task Generic_backend_without_models_says_why()
+    {
+        var settings = Settings(backends: [new Backends { Id = "bedrock", Endpoint = "https://mantle/v1", Type = "generic" }]);
+        var catalog = Catalog(settings, new()
+        {
+            ["mantle"] = new Handler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.Unauthorized)
+            {
+                Content = new StringContent("""{"error":{"message":"Invalid bearer token"}}""", Encoding.UTF8, "application/json")
+            }))
+        });
+
+        var warnings = await catalog.LoadAsync(TestContext.Current.CancellationToken);
+
+        var message = Assert.Single(warnings).Message;
+        Assert.StartsWith("Backend 'bedrock' lists no models: HTTP 401: ", message);
+        Assert.Contains("Invalid bearer token", message);
+    }
+
+    [Fact]
+    public async Task Generic_backend_with_an_unreadable_model_list_says_why()
+    {
+        var settings = Settings(backends: [new Backends { Id = "odd", Endpoint = "https://odd/v1", Type = "generic" }]);
+        var catalog = Catalog(settings, new()
+        {
+            ["odd"] = new Handler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"data":[{"id":"m","context_length":"big"}]}""", Encoding.UTF8, "application/json")
+            }))
+        });
+
+        var warnings = await catalog.LoadAsync(TestContext.Current.CancellationToken);
+
+        Assert.StartsWith("Backend 'odd' lists no models: ", Assert.Single(warnings).Message);
+    }
+
+    [Fact]
+    public async Task Generic_backend_with_an_empty_model_list_does_not_warn()
+    {
+        var settings = Settings(backends: [new Backends { Id = "empty", Endpoint = "https://empty/v1", Type = "generic" }]);
+        var catalog = Catalog(settings, new()
+        {
+            ["empty"] = new Handler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"data":[]}""", Encoding.UTF8, "application/json")
+            }))
+        });
+
+        var warnings = await catalog.LoadAsync(TestContext.Current.CancellationToken);
+
+        Assert.Empty(warnings);
+    }
+
+    [Fact]
     public void No_models_warning_without_a_reason_keeps_the_old_text()
     {
         Assert.Equal("Backend 'x' lists no models (server down or empty).", Warning.BackendHasNoModels("x").Message);
