@@ -5,6 +5,12 @@ Versions follow [Semantic Versioning](https://semver.org/); before 1.0 any relea
 
 ## [Unreleased]
 
+### Added
+- Backend setting `cost_page`: the billing page that `/cost` shows and opens, for example your AWS billing page for Bedrock. Gemini, Claude and OpenAI backends get their provider's page in `settings.json` when it is missing; a page you set yourself is kept, and `""` shows none.
+
+### Fixed
+- A backend without a model list (HTTP 404) no longer warns at start when a model in `user_models` uses its endpoint, for example Amazon Bedrock's `bedrock-runtime` with `global.amazon.ergo-1.0`. Other errors, such as a bad key, still warn.
+
 ## [0.21.1] - 2026-12-03
 
 ### Changed

@@ -214,6 +214,49 @@ public class ModelCatalogTests
     }
 
     [Fact]
+    public async Task Backend_without_a_model_list_that_serves_a_user_model_does_not_warn()
+    {
+        var settings = Settings(
+            backends: [new Backends { Id = "runtime", Endpoint = "https://runtime/openai/v1", Type = "generic" }, new Backends { Id = "lonely", Endpoint = "https://lonely/v1", Type = "generic" }],
+            userModels: [new ModelConfig { Id = "ergo", Endpoint = "https://runtime/openai/" }]);
+        var notFound = new Handler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound)));
+        var catalog = Catalog(settings, new() { ["runtime"] = notFound, ["lonely"] = notFound });
+
+        var warnings = await catalog.LoadAsync(TestContext.Current.CancellationToken);
+
+        Assert.StartsWith("Backend 'lonely' lists no models: HTTP 404", Assert.Single(warnings).Message);
+    }
+
+    [Fact]
+    public async Task Backend_that_serves_a_user_model_still_warns_about_a_bad_key()
+    {
+        var settings = Settings(
+            backends: [new Backends { Id = "runtime", Endpoint = "https://runtime/openai/v1", Type = "generic" }],
+            userModels: [new ModelConfig { Id = "ergo", Endpoint = "https://runtime/openai/v1" }]);
+        var catalog = Catalog(settings, new() { ["runtime"] = new Handler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.Unauthorized))) });
+
+        var warnings = await catalog.LoadAsync(TestContext.Current.CancellationToken);
+
+        Assert.StartsWith("Backend 'runtime' lists no models: HTTP 401", Assert.Single(warnings).Message);
+    }
+
+    [Theory]
+    [InlineData(null, "generic", null)]
+    [InlineData(null, "anthropic", "https://platform.claude.com/cost")]
+    [InlineData("https://settings.example/billing", "generic", "https://settings.example/billing")]
+    [InlineData("https://settings.example/billing", "anthropic", "https://settings.example/billing")]
+    [InlineData("", "anthropic", null)]
+    public async Task Cost_page_comes_from_the_settings_or_the_type(string? costPage, string type, string? expected)
+    {
+        var settings = Settings(backends: [new Backends { Id = "b", Endpoint = "https://b/v1", Type = type, CostPage = costPage }]);
+        var catalog = Catalog(settings, new() { ["b"] = Handler.Json("""{"data":[]}""") });
+
+        await catalog.LoadAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(expected, Assert.Single(catalog.Backends).CostPage);
+    }
+
+    [Fact]
     public async Task Generic_backend_without_models_says_why()
     {
         var settings = Settings(backends: [new Backends { Id = "bedrock", Endpoint = "https://mantle/v1", Type = "generic" }]);

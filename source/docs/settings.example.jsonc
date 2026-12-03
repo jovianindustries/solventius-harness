@@ -64,7 +64,10 @@
         "id": "claude",
         "endpoint": "https://api.anthropic.com/",
         "api_key_env": "ANTHROPIC_API_KEY",
-        "compact_at": 150000
+        "compact_at": 150000,
+        // cost_page: the provider's billing page that /cost opens. Filled in for Gemini, Claude and OpenAI when missing.
+        // Your own value is kept. "" = no page.
+        "cost_page": "https://platform.claude.com/cost"
       },
       {
         // Cloud: OpenAI.

@@ -9,6 +9,7 @@ public class ConnectedBackend
     public required IInferenceBackend Inference { get; init; }
 
     public string Label => string.IsNullOrEmpty(Settings.Id) ? Inference.Type.ToString() : $"{Settings.Id} ({Inference.Type})";
+    public string? CostPage => Settings.CostPage is null ? BackendProvider.DefaultCostPage(Inference.Type) : Settings.CostPage.Trim() is { Length: > 0 } page ? page : null;
 }
 
 public class CatalogModel
@@ -22,7 +23,7 @@ public class CatalogModel
 
     public bool SameMachineAs(CatalogModel other)
     {
-        if (Backend?.Inference.CostPage != null || other.Backend?.Inference.CostPage != null)
+        if (Backend?.Inference.IsCloudApi == true || other.Backend?.Inference.IsCloudApi == true)
         {
             return false;
         }
@@ -253,7 +254,7 @@ public class ModelCatalog
             {
                 warnings.Add(Warning.BackendNotDetected(name));
             }
-            else if (inference.ModelListError is { } error)
+            else if (inference.ModelListError is { } error && !(error.StartsWith("HTTP 404") && HasUserModels(entry)))
             {
                 warnings.Add(Warning.BackendHasNoModels(name, error));
             }
@@ -295,6 +296,11 @@ public class ModelCatalog
         }
 
         return models;
+    }
+
+    private bool HasUserModels(Backends entry)
+    {
+        return _settings.UserSettings.UserModels.Exists(u => u.Id != null && SameEndpoint(entry.Endpoint, u.Endpoint));
     }
 
     private static bool SameEndpoint(string? first, string? second)

@@ -5,14 +5,8 @@ namespace SolventiusHarness.Backend;
 public interface IInferenceBackend
 {
     BackendType Type { get; }
-    string? CostPage => Type switch
-    {
-        BackendType.Anthropic => "https://platform.claude.com/cost",
-        BackendType.Gemini => "https://aistudio.google.com/billing",
-        BackendType.OpenAi => "https://platform.openai.com/usage",
-        _ => null,
-    };
     string? ModelListError => null;
+    bool IsCloudApi => Type is BackendType.Anthropic or BackendType.Gemini or BackendType.OpenAi;
     bool IsLocal =>Type is BackendType.Llamacpp or BackendType.LlamaSwap or BackendType.LmStudio or BackendType.Ninfer or BackendType.Ollama or BackendType.Vllm;
     Task<int?> GetCtxSizeAsync(HttpClient httpClient, string id, CancellationToken ct);
     Task<List<AppModelInfo>> GetAppModelInfoListAsync(HttpClient httpClient, CancellationToken ct);
