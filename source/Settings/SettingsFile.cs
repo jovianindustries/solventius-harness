@@ -41,6 +41,10 @@ public static class SettingsFile
             settings.UserSettings.UserModels ??= [];
             settings.UserSettings.McpServers ??= [];
             Remember(path, JsonSerializer.Serialize(settings, Json.Settings.HarnessSettings));
+            if (AddCostPages(settings))
+            {
+                await SaveAsync(settings, path);
+            }
             return (settings, false, Error.None);
         }
         catch (JsonException e)
@@ -68,9 +72,23 @@ public static class SettingsFile
         }
     }
 
+    public static bool AddCostPages(HarnessSettings settings)
+    {
+        bool added = false;
+        foreach (var backend in settings.UserSettings.Backends ?? [])
+        {
+            if (backend.CostPage is null && Backend.BackendProvider.DefaultCostPage(Backend.BackendProvider.KnownType(backend)) is { } page)
+            {
+                backend.CostPage = page;
+                added = true;
+            }
+        }
+        return added;
+    }
+
     private static HarnessSettings NewDefaults()
     {
-        return new HarnessSettings
+        var settings = new HarnessSettings
         {
             UserSettings = new UserSettings
             {
@@ -83,6 +101,8 @@ public static class SettingsFile
                 ]
             }
         };
+        AddCostPages(settings);
+        return settings;
     }
 
     private static readonly SemaphoreSlim SaveGate = new(1, 1);

@@ -163,6 +163,43 @@ public class SettingsFileTests : IDisposable
     }
 
     [Fact]
+    public async Task New_settings_have_the_cost_pages_of_the_cloud_backends()
+    {
+        var (settings, _, _) = await SettingsFile.LoadOrCreateAsync(SettingsPath);
+
+        var pages = settings!.UserSettings.Backends!.ToDictionary(b => b.Id!, b => b.CostPage);
+        Assert.Null(pages["Local"]);
+        Assert.Equal("https://aistudio.google.com/billing", pages["gemini"]);
+        Assert.Equal("https://platform.claude.com/cost", pages["claude"]);
+        Assert.Equal("https://platform.openai.com/usage", pages["openai"]);
+        Assert.Contains("\"cost_page\": \"https://platform.claude.com/cost\"", await File.ReadAllTextAsync(SettingsPath, TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task Reading_adds_missing_cost_pages_and_keeps_the_users_own()
+    {
+        await File.WriteAllTextAsync(SettingsPath, """
+            {"user_settings":{"backends":[
+              {"id":"claude","endpoint":"https://api.anthropic.com/"},
+              {"id":"gem","endpoint":"https://proxy/","type":"gemini"},
+              {"id":"mine","endpoint":"https://api.openai.com/v1/","cost_page":"https://billing.example/"},
+              {"id":"none","endpoint":"https://api.anthropic.com/","cost_page":""},
+              {"id":"bedrock","endpoint":"https://bedrock/v1","type":"generic"}]}}
+            """, TestContext.Current.CancellationToken);
+
+        var (settings, _, _) = await SettingsFile.LoadOrCreateAsync(SettingsPath);
+
+        var pages = settings!.UserSettings.Backends!.ToDictionary(b => b.Id!, b => b.CostPage);
+        Assert.Equal("https://platform.claude.com/cost", pages["claude"]);
+        Assert.Equal("https://aistudio.google.com/billing", pages["gem"]);
+        Assert.Equal("https://billing.example/", pages["mine"]);
+        Assert.Equal("", pages["none"]);
+        Assert.Null(pages["bedrock"]);
+        var (reread, _, _) = await SettingsFile.LoadOrCreateAsync(SettingsPath);
+        Assert.Equal("https://platform.claude.com/cost", reread!.UserSettings.Backends![0].CostPage);
+    }
+
+    [Fact]
     public async Task Null_sections_load_as_empty_defaults()
     {
         await File.WriteAllTextAsync(SettingsPath, """{"user_settings":{"user_models":null,"mcp_servers":null},"app_state":null}""", TestContext.Current.CancellationToken);
