@@ -9,6 +9,7 @@ public class ConnectedBackend
     public required IInferenceBackend Inference { get; init; }
 
     public string Label => string.IsNullOrEmpty(Settings.Id) ? Inference.Type.ToString() : $"{Settings.Id} ({Inference.Type})";
+    public string? CostPage => Settings.CostPage is null ? BackendProvider.DefaultCostPage(Inference.Type) : Settings.CostPage.Trim() is { Length: > 0 } page ? page : null;
 }
 
 public class CatalogModel
@@ -22,7 +23,7 @@ public class CatalogModel
 
     public bool SameMachineAs(CatalogModel other)
     {
-        if (Backend?.Inference.CostPage != null || other.Backend?.Inference.CostPage != null)
+        if (Backend?.Inference.IsCloudApi == true || other.Backend?.Inference.IsCloudApi == true)
         {
             return false;
         }
@@ -36,6 +37,7 @@ public enum ContextSource
 {
     Settings,
     Server,
+    Backend,
     Default
 }
 
@@ -46,7 +48,8 @@ public record ContextResolution(int Size, ContextSource Source, int? Configured,
 
 public class ModelCatalog
 {
-    public const int DefaultContextSize = 16384;
+    public const int DefaultContextSize = 262144;
+    public const int LargeContextSize = 1000000;
     public const int MaxListedModels = 30;
 
     private readonly HarnessSettings _settings;
@@ -133,9 +136,18 @@ public class ModelCatalog
     {
         int? configured = model.UserModel?.ContextSize > 0 ? model.UserModel.ContextSize : null;
         int? detected = await GetDetectedContextSizeAsync(model, ct);
+        int? backendSize = model.Backend?.Settings.ContextSize > 0 ? model.Backend.Settings.ContextSize : null;
         return configured != null ? new ContextResolution(configured.Value, ContextSource.Settings, configured, detected)
             : detected != null ? new ContextResolution(detected.Value, ContextSource.Server, configured, detected)
-            : new ContextResolution(DefaultContextSize, ContextSource.Default, configured, detected);
+            : backendSize != null ? new ContextResolution(backendSize.Value, ContextSource.Backend, configured, detected)
+            : new ContextResolution(CompactAt(model) > DefaultContextSize ? LargeContextSize : DefaultContextSize, ContextSource.Default, configured, detected);
+    }
+
+    private int CompactAt(CatalogModel model)
+    {
+        return model.UserModel?.CompactAt > 0 ? model.UserModel.CompactAt
+            : model.Backend?.Settings.CompactAt > 0 ? model.Backend.Settings.CompactAt
+            : _settings.UserSettings.CompactAt;
     }
 
     public async Task<List<Warning>> LoadAsync(CancellationToken ct)
@@ -253,7 +265,7 @@ public class ModelCatalog
             {
                 warnings.Add(Warning.BackendNotDetected(name));
             }
-            else if (inference.ModelListError is { } error)
+            else if (inference.ModelListError is { } error && !(error.StartsWith("HTTP 404") && HasUserModels(entry)))
             {
                 warnings.Add(Warning.BackendHasNoModels(name, error));
             }
@@ -290,9 +302,22 @@ public class ModelCatalog
             {
                 continue;
             }
-            models.Add(new CatalogModel { Id = userModel.Id, UserModel = userModel });
+            var backend = Backends.Find(b => SameEndpoint(b.Settings.Endpoint, userModel.Endpoint));
+            models.Add(new CatalogModel { Id = userModel.Id, Backend = backend, UserModel = userModel });
         }
 
         return models;
+    }
+
+    private bool HasUserModels(Backends entry)
+    {
+        return _settings.UserSettings.UserModels.Exists(u => u.Id != null && SameEndpoint(entry.Endpoint, u.Endpoint));
+    }
+
+    private static bool SameEndpoint(string? first, string? second)
+    {
+        return Uri.TryCreate(first, UriKind.Absolute, out Uri? a)
+            && Uri.TryCreate(second, UriKind.Absolute, out Uri? b)
+            && string.Equals(ApiRoot(a).AbsoluteUri.TrimEnd('/'), ApiRoot(b).AbsoluteUri.TrimEnd('/'), StringComparison.OrdinalIgnoreCase);
     }
 }

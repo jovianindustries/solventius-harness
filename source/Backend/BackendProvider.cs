@@ -239,6 +239,30 @@ public class BackendProvider
         return type != BackendType.None;
     }
 
+    public static string? DefaultCostPage(BackendType type)
+    {
+        return type switch
+        {
+            BackendType.Anthropic => "https://platform.claude.com/cost",
+            BackendType.Gemini => "https://aistudio.google.com/billing",
+            BackendType.OpenAi => "https://platform.openai.com/usage",
+            _ => null,
+        };
+    }
+
+    public static BackendType KnownType(Backends entry)
+    {
+        if (TryParseType(entry.Type, out var type))
+        {
+            return type;
+        }
+        var host = Uri.TryCreate(entry.Endpoint, UriKind.Absolute, out var uri) ? uri.Host : null;
+        return string.Equals(host, Gemini.Host, StringComparison.OrdinalIgnoreCase) ? BackendType.Gemini
+            : string.Equals(host, Anthropic.Host, StringComparison.OrdinalIgnoreCase) ? BackendType.Anthropic
+            : string.Equals(host, OpenAi.Host, StringComparison.OrdinalIgnoreCase) ? BackendType.OpenAi
+            : BackendType.None;
+    }
+
     private static IInferenceBackend Create(BackendType type, string? apiKey)
     {
         return type switch

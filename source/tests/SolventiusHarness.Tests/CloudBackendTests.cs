@@ -906,7 +906,7 @@ public class CloudBackendTests
         var backend = await provider.GetBackendAsync(Ct);
 
         Assert.Equal(BackendType.OpenAi, backend.Type);
-        Assert.Equal("https://platform.openai.com/usage", backend.CostPage);
+        Assert.Equal("https://platform.openai.com/usage", BackendProvider.DefaultCostPage(backend.Type));
     }
 
     private static ImagePart Img(string name, string type = "image/png", int w = 100, int h = 50) => new() { MediaType = type, Base64 = "QUJD", Name = name, Bytes = 3, Width = w, Height = h };

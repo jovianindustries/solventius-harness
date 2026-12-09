@@ -741,11 +741,11 @@ public class CommandHandler
         }
 
         var pages = models.Keys
-            .Select(id => _catalog.Find(id)?.Backend?.Inference.CostPage)
+            .Select(id => _catalog.Find(id)?.Backend?.CostPage)
             .Where(page => page != null)
             .Distinct()
             .ToList();
-        var activePage = _catalog.Find(_appState.ActiveModel)?.Backend?.Inference.CostPage;
+        var activePage = _catalog.Find(_appState.ActiveModel)?.Backend?.CostPage;
         if (activePage != null && !pages.Contains(activePage))
         {
             pages.Insert(0, activePage);
