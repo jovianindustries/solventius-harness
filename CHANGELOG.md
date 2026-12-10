@@ -5,6 +5,15 @@ Versions follow [Semantic Versioning](https://semver.org/); before 1.0 any relea
 
 ## [Unreleased]
 
+## [0.21.3] - 2026-12-10
+
+### Added
+- `defer_tools_above` can now be set per backend and per model (`/model set defer_tools_above=0`). A model's value wins over its backend's, which wins over the general one. Set `0` on a Gemini backend: Gemini caches the start of each request, and loading a deferred tool changed the tool list and lost that cache.
+
+### Fixed
+- `/compact`, `/thinking off` and a sub-agent's final answer no longer fail on local models whose template wants both thinking settings to agree (for example Qwen 4: `Conflicting thinking settings: enable_thinking=false with reasoning_effort=high`). Thinking off now also sends `reasoning_effort: off`.
+- The classifier no longer turns thinking off. Shell checks and session titles now use each model's own thinking default. Before, some models (for example Qwen 4) rejected the request with an error, so every shell command in Auto mode asked first.
+
 ## [0.21.2] - 2026-12-06
 
 ### Added
@@ -727,3 +736,4 @@ First public demo build.
 [0.21.0]: https://github.com/jovianindustries/solventius-harness/releases/tag/v0.21.0
 [0.21.1]: https://github.com/jovianindustries/solventius-harness/releases/tag/v0.21.1
 [0.21.2]: https://github.com/jovianindustries/solventius-harness/releases/tag/v0.21.2
+[0.21.3]: https://github.com/jovianindustries/solventius-harness/releases/tag/v0.21.3
