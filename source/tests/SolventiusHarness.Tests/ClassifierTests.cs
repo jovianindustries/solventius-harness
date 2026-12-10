@@ -236,6 +236,14 @@ public class ClassifierTests
     }
 
     [Fact]
+    public void Title_request_leaves_room_for_thinking()
+    {
+        var request = Classifier.TitleRequest("small", "T", "fix the bug", null);
+
+        Assert.True(request.MaxTokens >= 2048);
+    }
+
+    [Fact]
     public void Same_model_as_the_session_is_not_a_second_model()
     {
         var settings = new HarnessSettings { UserSettings = new UserSettings { ClassifierModel = "fake", UserModels = [new ModelConfig { Id = "fake", Endpoint = "http://127.0.0.1:1/" }] } };

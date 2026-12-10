@@ -27,7 +27,7 @@ public static class WebSettings
     public static readonly IReadOnlyList<string> FileOnly =
     [
         "key_command", "web_bind", "web_port", "shell_judge_model", "request_timeout", "batch_tool_calls", "stream", "cleanup_period_days", "save_sessions", "context_use_note", "defer_tools_above",
-        "notify_after_seconds", "compact_at", "image_model", "backends: type, compact_at", "user_models: max_tokens, parallel_tool_calls, stream, compact_at"
+        "notify_after_seconds", "compact_at", "image_model", "backends: type, compact_at, defer_tools_above", "user_models: max_tokens, parallel_tool_calls, stream, compact_at, defer_tools_above"
     ];
 
     private static readonly UserSettings Defaults = new();

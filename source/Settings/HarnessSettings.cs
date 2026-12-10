@@ -107,6 +107,7 @@ public record ModelConfig
     public bool? Vision { get; set; }
     public bool? ParallelToolCalls { get; set; }
     public bool? Stream { get; set; }
+    public int? DeferToolsAbove { get; set; }
 }
 
 public record SearchProviderData
@@ -125,4 +126,5 @@ public record Backends
     public int CompactAt { get; set; }
     public int? ContextSize { get; set; }
     public string? CostPage { get; set; }
+    public int? DeferToolsAbove { get; set; }
 }

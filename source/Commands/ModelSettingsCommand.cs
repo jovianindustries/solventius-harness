@@ -11,10 +11,11 @@ public static class ModelSettingsCommand
     public const string ParallelToolCalls = "parallel_tool_calls";
     public const string Stream = "stream";
     public const string Endpoint = "endpoint";
+    public const string DeferToolsAbove = "defer_tools_above";
 
-    public static readonly string[] Fields = [ContextSize, MaxTokens, CompactAt, Vision, ParallelToolCalls, Stream, Endpoint];
+    public static readonly string[] Fields = [ContextSize, MaxTokens, CompactAt, Vision, ParallelToolCalls, Stream, Endpoint, DeferToolsAbove];
 
-    public const string Usage = "/model set [id] field=value ... - Change a model's user_models settings. /model unset [id] [field ...] - Remove them. No id = the current model. Fields: context_size, max_tokens, compact_at, vision, parallel_tool_calls, stream, endpoint";
+    public const string Usage = "/model set [id] field=value ... - Change a model's user_models settings. /model unset [id] [field ...] - Remove them. No id = the current model. Fields: context_size, max_tokens, compact_at, vision, parallel_tool_calls, stream, endpoint, defer_tools_above";
 
     public static (bool Changed, string Message) Set(List<ModelConfig> userModels, string? activeModel, Func<string, bool> onServer, string text)
     {
@@ -117,6 +118,7 @@ public static class ModelSettingsCommand
             ParallelToolCalls => Bool(model.ParallelToolCalls),
             Stream => Bool(model.Stream),
             Endpoint => string.IsNullOrEmpty(model.Endpoint) ? null : model.Endpoint,
+            DeferToolsAbove => model.DeferToolsAbove?.ToString(),
             _ => null,
         };
     }
@@ -145,6 +147,8 @@ public static class ModelSettingsCommand
                 return int.TryParse(value, out int size) && size > 0 ? null : $"{field} must be a whole number above 0.";
             case CompactAt:
                 return int.TryParse(value, out int at) && at >= 0 ? null : $"{field} must be a whole number, 0 or more (0 = use the general compact_at).";
+            case DeferToolsAbove:
+                return int.TryParse(value, out int above) && above >= 0 ? null : $"{field} must be a whole number, 0 or more (0 = never defer).";
             case Vision or ParallelToolCalls or Stream:
                 return ParseBool(value) is null ? $"{field} must be true or false." : null;
             case Endpoint:
@@ -178,6 +182,9 @@ public static class ModelSettingsCommand
                 break;
             case Endpoint:
                 model.Endpoint = value;
+                break;
+            case DeferToolsAbove:
+                model.DeferToolsAbove = value is null ? null : int.Parse(value);
                 break;
         }
     }

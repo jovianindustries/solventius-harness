@@ -364,7 +364,7 @@ public class SessionHandler
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_sessionData.QuitToken);
             timeout.CancelAfter(TitleTimeout);
-            ChatResult result = await target.Inference.SendChatAsync(target.Http, request, new ModelThinking { Enabled = false }, timeout.Token);
+            ChatResult result = await target.Inference.SendChatAsync(target.Http, request, null, timeout.Token);
             if (result.Response == null)
             {
                 classifier.Fail(result.Error ?? "no reply");

@@ -1177,6 +1177,7 @@ public class SubAgentTests : IDisposable
         Assert.Equal("none", (string?)_server.Requests[^1]["tool_choice"]);
         Assert.Equal(SubAgent.LimitNote, Content(_server.MessagesOf(Filters.MaxAgenticTurns)[^1]));
         Assert.False((bool)_server.Requests[^1]["chat_template_kwargs"]!["enable_thinking"]!);
+        Assert.Equal("off", (string?)_server.Requests[^1]["chat_template_kwargs"]!["reasoning_effort"]);
         Assert.False(_server.Requests[0].AsObject().ContainsKey("chat_template_kwargs"));
     }
 

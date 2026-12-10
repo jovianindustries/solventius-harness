@@ -40,7 +40,25 @@ public class ModelSettingsCommandTests
         Assert.Equal(90000, entry.CompactAt);
     }
 
+    [Fact]
+    public void Defer_tools_above_0_is_kept_as_a_value_and_unset_removes_it()
+    {
+        var models = new List<ModelConfig> { new() { Id = "m", MaxTokens = 4096 } };
+
+        var (changed, message) = ModelSettingsCommand.Set(models, "m", OnServer, "defer_tools_above=0");
+
+        Assert.True(changed);
+        Assert.Equal(0, models[0].DeferToolsAbove);
+        Assert.Contains("defer_tools_above=0", message);
+
+        ModelSettingsCommand.Unset(models, "m", OnServer, "defer_tools_above");
+
+        Assert.Null(Assert.Single(models).DeferToolsAbove);
+    }
+
     [Theory]
+    [InlineData("defer_tools_above=-1", "defer_tools_above must be a whole number, 0 or more")]
+    [InlineData("defer_tools_above=many", "defer_tools_above must be a whole number, 0 or more")]
     [InlineData("context_size=131072 max_tokens=abc", "max_tokens must be a whole number above 0")]
     [InlineData("context_size=0", "context_size must be a whole number above 0")]
     [InlineData("vision=maybe", "vision must be true or false")]

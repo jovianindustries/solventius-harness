@@ -57,7 +57,10 @@
         // compact_at: compact the conversation at this prompt size (tokens), for all models here.
         // Why: every cloud request pays for the whole prompt, so this caps the cost per request.
         // A value above the usable context is ignored with a warning.
-        "compact_at": 150000
+        "compact_at": 150000,
+        // defer_tools_above: the general defer_tools_above, for all models here. Leave it out to follow the general value.
+        // Why: Gemini caches the start of each request; loading a deferred tool changes the tool list and loses that cache.
+        "defer_tools_above": 0
       },
       {
         // Cloud: Claude. Create the key inside a workspace in the Claude Console.
@@ -105,7 +108,9 @@
         // parallel_tool_calls: true or false sends or leaves out parallel_tool_calls for this model. Leave it out to follow batch_tool_calls.
         "parallel_tool_calls": true,
         // stream: false turns streaming off for this model only (for a server whose streaming is broken). Leave it out to follow stream.
-        "stream": true
+        "stream": true,
+        // defer_tools_above: same as on a backend, for this model only. It wins over the backend value.
+        "defer_tools_above": 10
       },
       {
         // A model no backend lists: give it its own endpoint.
@@ -176,7 +181,7 @@
     "stream": true,
     // true = after each round of tool calls the model sees how full its context is ("context: 12,847 / 32,768 tokens (39 %)"), with a hint above 70 %. An experiment for small local models (B25).
     "context_use_note": false,
-    // tool_search: when MCP servers add more than this many tools, their schemas are sent by name only and the model loads them when needed. Rarely used built-in tools (cron) are always loaded this way. 0 = never defer, send every schema in full.
+    // tool_search: when MCP servers add more than this many tools, their schemas are sent by name only and the model loads them when needed. Rarely used built-in tools (cron, report_findings) are loaded this way unless the value is 0. 0 = never defer, send every schema in full. A backend or a user_models entry can set its own value.
     "defer_tools_above": 10,
     // Ring the terminal bell when a turn ends or a prompt waits, if this many seconds passed since your last input. Not inside herdr (it has its own bell). 0 = never.
     "notify_after_seconds": 30,

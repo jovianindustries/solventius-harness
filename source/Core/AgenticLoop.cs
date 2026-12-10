@@ -258,7 +258,7 @@ public class AgenticLoop
         _toolsRestricted = _sessionData.IsRestricted;
         var deferredTools = _sessionData.DeferredTools;
         deferredTools.TakeChanged();
-        IReadOnlyList<ITool> deferred = ToolSearch.Deferred(AllowedBuiltIn, AllowedMcp, _userSettings.DeferToolsAbove);
+        IReadOnlyList<ITool> deferred = ToolSearch.Deferred(AllowedBuiltIn, AllowedMcp, _appState.ActiveModelConfig?.DeferToolsAbove ?? _userSettings.DeferToolsAbove);
         deferredTools.Candidates = deferred;
         foreach (ITool tool in CurrentTools)
         {
@@ -799,6 +799,7 @@ public class AgenticLoop
                 return false;
             }
             _chatRequest.Messages![0].Content = _systemPrompt.Build();
+            RefreshTools();
             if (!_models.LoadPending)
             {
                 _ui.ShowInfo($"Context: {_models.ContextLabel}");

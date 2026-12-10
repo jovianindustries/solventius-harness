@@ -89,7 +89,8 @@ public sealed class ModelSession(HarnessSettings settings, ModelCatalog catalog,
             CompactAt = model.UserModel?.CompactAt > 0 ? model.UserModel.CompactAt : model.Backend?.Settings.CompactAt ?? 0,
             Vision = model.UserModel?.Vision ?? model.Info?.InputSupport.Vision,
             ParallelToolCalls = model.UserModel?.ParallelToolCalls,
-            Stream = model.UserModel?.Stream
+            Stream = model.UserModel?.Stream,
+            DeferToolsAbove = model.UserModel?.DeferToolsAbove ?? model.Backend?.Settings.DeferToolsAbove
         };
 
         if (_ownsHttp && Http != null)
