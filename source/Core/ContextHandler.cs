@@ -140,8 +140,8 @@ public class ContextHandler
             return -1;
         }
 
-        int budget = Budget();
-        int keep = budget > 0 ? budget / 4 : int.MaxValue;
+        int trigger = Trigger();
+        int keep = trigger > 0 ? trigger / 4 : int.MaxValue;
         int cut = rounds[^1];
         for (int k = rounds.Count - 2; k >= 1 && EstimateTokens(messages.Skip(rounds[k])) <= keep; k--)
         {

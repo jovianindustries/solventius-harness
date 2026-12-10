@@ -880,6 +880,7 @@ public class AgenticLoop
     private async Task<bool> RunTurnAsync(CancellationToken ct)
     {
         int cutOffs = 0;
+        _compaction.NewTurn();
         for (int turn = 0; turn < MaxSteps; turn++)
         {
             await _compaction.AutoAsync(ct);

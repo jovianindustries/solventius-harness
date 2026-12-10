@@ -385,7 +385,7 @@ public class ContextHandlerTests : IDisposable
     }
 
     [Fact]
-    public void Turn_cut_index_keeps_only_the_rounds_that_fit_a_quarter_of_the_budget()
+    public void Turn_cut_index_keeps_only_the_rounds_that_fit_a_quarter_of_the_trigger()
     {
         var (handler, _, _) = Create(1000, messages: OneLongTurn(6, 300));
 
@@ -945,5 +945,42 @@ public class ContextHandlerTests : IDisposable
 
         Assert.Empty(_server.Requests);
         Assert.Equal(8, request.Messages!.Count);
+    }
+
+    [Fact]
+    public void Turn_cut_index_follows_compact_at_not_the_large_context()
+    {
+        var (handler, _, _) = Create(1_000_000, modelCompactAt: 950, messages: OneLongTurn(20, 300));
+
+        Assert.Equal(38, handler.FindTurnCutIndex());
+    }
+
+    [Fact]
+    public async Task Auto_compaction_pauses_for_the_turn_after_two_summaries_in_a_row()
+    {
+        _server.Reply("S1");
+        _server.Reply("S2");
+        _server.Reply("S3");
+        var (handler, request, _) = Create(20000, modelCompactAt: 2000, messages: OneLongTurn(12, 600));
+        var turn = TurnOver(request);
+        var compaction = new Compaction(request, turn, () => handler, _ui, new Reporter(_ui, new Logger.Logger()), () => { });
+        var ct = TestContext.Current.CancellationToken;
+
+        for (int step = 0; step < 3; step++)
+        {
+            compaction.Timings = new Timings { PromptN = 2100, CacheN = 0, PredictedN = 0 };
+            await compaction.AutoAsync(ct);
+            request.Messages!.Add(new Message { Role = Role.Assistant, Content = "", ToolCalls = [new ToolCall { Id = $"s{step}", Function = new FunctionCall { Name = "read_file", Arguments = "{}" } }] });
+            request.Messages.Add(new Message { Role = Role.Tool, ToolCallId = $"s{step}", Content = new string('z', 600) });
+        }
+
+        Assert.Equal(2, _server.Requests.Count);
+        Assert.Single(_ui.Warnings, w => w.Contains("paused until your next message"));
+
+        compaction.NewTurn();
+        compaction.Timings = new Timings { PromptN = 2100, CacheN = 0, PredictedN = 0 };
+        await compaction.AutoAsync(ct);
+
+        Assert.Equal(3, _server.Requests.Count);
     }
 }
