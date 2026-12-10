@@ -145,18 +145,31 @@ namespace SolventiusHarness.UI
                 var color = context.Percent >= UiTheme.ContextFullPercent ? UiTheme.ErrorLabel
                     : context.Percent >= UiTheme.ContextWarnPercent ? UiTheme.WarningLabel
                     : UiTheme.StatsLine;
-                parts.Add((context.Percent is { } percent ? ContextBar(percent) : context.Text, color));
+                parts.Add((context.Percent is { } percent ? ContextBar(percent, _stats.LastContextTokens) : context.Text, color));
             }
             parts.Add(("? for shortcuts", UiTheme.StatsLine));
             var workspace = options.Workspace();
             return new FooterStatus(UiTheme.ModeColor(mode), parts, WorkspaceName(workspace), _gitBranch.For(workspace));
         }
 
-        public static string ContextBar(int percent)
+        public static string ContextBar(int percent, (int Used, int Size)? tokens = null)
         {
             int cells = UiTheme.ContextBarCells;
             int filled = (int)Math.Round(cells * Math.Clamp(percent, 0, 100) / 100.0);
-            return $"{new string(UiTheme.ContextBarFull, filled)}{new string(UiTheme.ContextBarEmpty, cells - filled)} {percent}%";
+            var numbers = tokens is { } t ? $" ({ShortCount(t.Used)} / {ShortCount(t.Size)})" : "";
+            return $"{new string(UiTheme.ContextBarFull, filled)}{new string(UiTheme.ContextBarEmpty, cells - filled)}{numbers} {percent}%";
+        }
+
+        public static string ShortCount(int count)
+        {
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            return count switch
+            {
+                < 1000 => count.ToString(inv),
+                < 10_000 => (count / 1000.0).ToString("0.#", inv) + "k",
+                < 1_000_000 => (count / 1000).ToString(inv) + "k",
+                _ => (count / 1_000_000.0).ToString("0.#", inv) + "M"
+            };
         }
 
         public static string? WorkspaceName(string? workspace)

@@ -5,6 +5,12 @@ Versions follow [Semantic Versioning](https://semver.org/); before 1.0 any relea
 
 ## [Unreleased]
 
+### Changed
+
+- The context bar in the footer also shows the tokens used and the context size, for example `(45k / 262k) 17%`.
+
+## [0.21.3] - 2026-12-10
+
 ### Added
 - `defer_tools_above` can now be set per backend and per model (`/model set defer_tools_above=0`). A model's value wins over its backend's, which wins over the general one. Set `0` on a Gemini backend: Gemini caches the start of each request, and loading a deferred tool changed the tool list and lost that cache.
 
@@ -734,3 +740,4 @@ First public demo build.
 [0.21.0]: https://github.com/jovianindustries/solventius-harness/releases/tag/v0.21.0
 [0.21.1]: https://github.com/jovianindustries/solventius-harness/releases/tag/v0.21.1
 [0.21.2]: https://github.com/jovianindustries/solventius-harness/releases/tag/v0.21.2
+[0.21.3]: https://github.com/jovianindustries/solventius-harness/releases/tag/v0.21.3

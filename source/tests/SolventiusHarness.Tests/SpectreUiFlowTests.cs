@@ -196,6 +196,24 @@ public sealed class SpectreUiFlowTests : IDisposable
         Assert.Equal(expected, SpectreUi.ContextBar(percent));
     }
 
+    [Theory]
+    [InlineData(999, "999")]
+    [InlineData(3412, "3.4k")]
+    [InlineData(45123, "45k")]
+    [InlineData(262144, "262k")]
+    [InlineData(1000000, "1M")]
+    [InlineData(1500000, "1.5M")]
+    public void Short_count_uses_k_and_M(int count, string expected)
+    {
+        Assert.Equal(expected, SpectreUi.ShortCount(count));
+    }
+
+    [Fact]
+    public void Context_bar_shows_used_and_size_before_the_percent()
+    {
+        Assert.Equal("▰▰▱▱▱▱▱▱▱▱ (45k / 262k) 17%", SpectreUi.ContextBar(17, (45123, 262144)));
+    }
+
     [Fact]
     public void Footer_shows_the_context_bar_not_the_long_text()
     {
@@ -204,7 +222,7 @@ public sealed class SpectreUiFlowTests : IDisposable
         _ui.Editor!.SetBusy(null);
 
         var footer = Footer();
-        Assert.Contains("▰▰▰▱▱▱▱▱▱▱ 31%", footer);
+        Assert.Contains("▰▰▰▱▱▱▱▱▱▱ (310 / 1k) 31%", footer);
         Assert.DoesNotContain("context 310", footer);
     }
 
