@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 
+using SolventiusHarness.Backend;
 using SolventiusHarness.Core;
 using SolventiusHarness.Mcp;
 using SolventiusHarness.Tools;
@@ -18,22 +19,30 @@ public class McpLoopTests : IDisposable
         _ws.Dispose();
     }
 
-    private async Task<FakeUi> Run(FakeUi ui, SessionMode mode, bool? vision = null, int deferAbove = 10)
+    private async Task<FakeUi> Run(FakeUi ui, SessionMode mode, bool? vision = null, int deferAbove = 10, int? modelDeferAbove = null, int? backendDeferAbove = null)
     {
         var settings = new HarnessSettings
         {
             UserSettings = new UserSettings
             {
-                UserModels = [new ModelConfig { Id = "fake", Endpoint = _server.Endpoint, ContextSize = 40960, Vision = vision }],
+                UserModels = [new ModelConfig { Id = "fake", Endpoint = _server.Endpoint, ContextSize = 40960, Vision = vision, DeferToolsAbove = modelDeferAbove }],
                 RequestTimeout = 30,
                 DeferToolsAbove = deferAbove,
                 McpServers = { ["unity"] = new McpServerConfig { Url = "http://localhost:8090/mcp" } }
             },
             AppState = new AppState { ActiveModel = "fake" }
         };
+        ModelCatalog? catalog = null;
+        if (backendDeferAbove is not null)
+        {
+            settings.UserSettings.UserModels[0].Endpoint = null;
+            settings.UserSettings.Backends = [new Backends { Id = "b", Endpoint = _server.Endpoint, DeferToolsAbove = backendDeferAbove }];
+            catalog = new ModelCatalog(settings);
+            await catalog.LoadAsync(TestContext.Current.CancellationToken);
+        }
         _ws.Session.SetSessionMode(mode);
         await using var mcp = new McpManager(settings.UserSettings) { TransportFactory = _unity.Connect };
-        var loop = new AgenticLoop(settings, _ws.Session, [new ReadFile()], ui, new Logger.Logger(), new CommandHandler(settings, _ws.Session), null, mcp);
+        var loop = new AgenticLoop(settings, _ws.Session, [new ReadFile()], ui, new Logger.Logger(), new CommandHandler(settings, _ws.Session, catalog), catalog, mcp);
         await mcp.StartAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
 
         Assert.Equal("", await loop.ExecuteLoop(TestContext.Current.CancellationToken));
@@ -132,6 +141,42 @@ public class McpLoopTests : IDisposable
 
         Assert.DoesNotContain("tool_search", ToolNames(0));
         Assert.Equal(new UserSettings().DeferToolsAbove + 3, ToolNames(0).Count);
+    }
+
+    [Fact]
+    public async Task The_model_defer_tools_above_wins_over_the_general_value()
+    {
+        ManyTools();
+        _server.Reply("ok");
+
+        await Run(new FakeUi("hi"), SessionMode.Auto, modelDeferAbove: 0);
+
+        Assert.DoesNotContain("tool_search", ToolNames(0));
+        Assert.Equal(new UserSettings().DeferToolsAbove + 3, ToolNames(0).Count);
+    }
+
+    [Fact]
+    public async Task The_backend_defer_tools_above_applies_when_the_model_has_none()
+    {
+        ManyTools();
+        _server.ModelsJson = """{"object":"list","data":[{"id":"fake","owned_by":"vllm","max_model_len":40960}]}""";
+        _server.Reply("ok");
+
+        await Run(new FakeUi("hi"), SessionMode.Auto, backendDeferAbove: 0);
+
+        Assert.DoesNotContain("tool_search", ToolNames(0));
+    }
+
+    [Fact]
+    public async Task The_model_defer_tools_above_wins_over_the_backend_value()
+    {
+        ManyTools();
+        _server.ModelsJson = """{"object":"list","data":[{"id":"fake","owned_by":"vllm","max_model_len":40960}]}""";
+        _server.Reply("ok");
+
+        await Run(new FakeUi("hi"), SessionMode.Auto, deferAbove: 0, modelDeferAbove: 10, backendDeferAbove: 0);
+
+        Assert.Equal(["read_file", "tool_search"], ToolNames(0));
     }
 
     [Fact]

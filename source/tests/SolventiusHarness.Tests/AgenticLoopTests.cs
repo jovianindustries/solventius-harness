@@ -2298,6 +2298,18 @@ public class AgenticLoopTests : IDisposable
     }
 
     [Fact]
+    public async Task Classifier_sends_no_thinking_settings_so_the_model_uses_its_default()
+    {
+        _server.CallTool("run_shell", new { command = CreateMarkerCommand }).Reply("ALLOW").Reply("ok");
+
+        await Run(new FakeUi("/thinking low", "make a marker file"), mode: SessionMode.Auto);
+
+        Assert.Equal("low", (string?)_server.Requests[0]["chat_template_kwargs"]!["reasoning_effort"]);
+        Assert.False(_server.Requests[1].AsObject().ContainsKey("chat_template_kwargs"));
+        Assert.False(_server.Requests[1].AsObject().ContainsKey("reasoning_effort"));
+    }
+
+    [Fact]
     public async Task Classifier_is_skipped_for_a_command_approved_with_always()
     {
         _server.CallTool("run_shell", new { command = CreateMarkerCommand }).Reply("ASK").CallTool("run_shell", new { command = CreateMarkerCommand }).Reply("ok");
@@ -2815,15 +2827,27 @@ public class AgenticLoopTests : IDisposable
     {
         _server.Reply("one").Reply("two");
 
-        await Run(new FakeUi("/thinking off", "/thinking low", "first", "second"));
+        await Run(new FakeUi("/thinking on", "/thinking low", "first", "second"));
 
         Assert.Equal(2, _server.Requests.Count);
         Assert.All(_server.Requests, request =>
         {
             var kwargs = request["chat_template_kwargs"]!;
-            Assert.False((bool)kwargs["enable_thinking"]!);
+            Assert.True((bool)kwargs["enable_thinking"]!);
             Assert.Equal("low", (string?)kwargs["reasoning_effort"]);
         });
+    }
+
+    [Fact]
+    public async Task Thinking_off_sends_reasoning_effort_off_even_with_a_saved_level()
+    {
+        _server.Reply("ok");
+
+        await Run(new FakeUi("/thinking high", "/thinking off", "hi"));
+
+        var kwargs = _server.Requests.Single()["chat_template_kwargs"]!;
+        Assert.False((bool)kwargs["enable_thinking"]!);
+        Assert.Equal("off", (string?)kwargs["reasoning_effort"]);
     }
 
     [Fact]

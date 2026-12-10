@@ -356,6 +356,22 @@ public class SettingsFileTests : IDisposable
     }
 
     [Fact]
+    public async Task Defer_tools_above_of_a_backend_and_a_model_load_and_stay_unset_when_missing()
+    {
+        await File.WriteAllTextAsync(SettingsPath, """
+            {"user_settings":{
+              "backends":[{"id":"g","endpoint":"https://g/","defer_tools_above":0},{"id":"l","endpoint":"http://l/"}],
+              "user_models":[{"id":"m","defer_tools_above":25},{"id":"n"}]}}
+            """, TestContext.Current.CancellationToken);
+        var (settings, _, _) = await SettingsFile.LoadOrCreateAsync(SettingsPath);
+
+        Assert.Equal(0, settings!.UserSettings.Backends![0].DeferToolsAbove);
+        Assert.Null(settings.UserSettings.Backends[1].DeferToolsAbove);
+        Assert.Equal(25, settings.UserSettings.UserModels[0].DeferToolsAbove);
+        Assert.Null(settings.UserSettings.UserModels[1].DeferToolsAbove);
+    }
+
+    [Fact]
     public async Task Private_defaults_to_false_and_loads_from_snake_case()
     {
         Assert.False(new UserSettings().Private);

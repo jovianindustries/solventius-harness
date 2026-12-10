@@ -460,6 +460,7 @@ public class ContextHandlerTests : IDisposable
         await handler.CompactAsync(0, null, CompactReason.Command, TestContext.Current.CancellationToken);
 
         Assert.False((bool?)_server.Requests[0]["chat_template_kwargs"]?["enable_thinking"]);
+        Assert.Equal("off", (string?)_server.Requests[0]["chat_template_kwargs"]?["reasoning_effort"]);
         Assert.Equal("system", (string?)_server.MessagesOf(0)[0]!["role"]);
         Assert.Equal("sys", (string?)_server.MessagesOf(0)[0]!["content"]);
     }

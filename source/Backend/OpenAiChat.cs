@@ -13,7 +13,7 @@ internal static class OpenAiChat
     internal static Task<ChatResult> SendLocalAsync(HttpClient httpClient, ChatRequest request, ModelThinking? thinking, CancellationToken ct, IChatStream? stream = null)
     {
         request.ReasoningEffort = null;
-        request.ChatTemplateKwargs = thinking is null ? null : new ChatTemplateKwargs { EnableThinking = thinking.Enabled, ReasoningEffort = thinking.Level };
+        request.ChatTemplateKwargs = thinking is null ? null : new ChatTemplateKwargs { EnableThinking = thinking.Enabled, ReasoningEffort = thinking.Enabled == false ? "off" : thinking.Level };
         return SendAsync(httpClient, LocalPath, request, ct, null, stream);
     }
 

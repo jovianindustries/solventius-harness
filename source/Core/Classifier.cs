@@ -115,7 +115,7 @@ public class Classifier
             {
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 timeout.CancelAfter(WarmUpTimeout);
-                ChatResult result = await target.Inference.SendChatAsync(target.Http, request, new ModelThinking { Enabled = false }, timeout.Token);
+                ChatResult result = await target.Inference.SendChatAsync(target.Http, request, null, timeout.Token);
                 if (result.Response == null)
                 {
                     Fail(result.Error ?? "no reply");
@@ -162,7 +162,7 @@ public class Classifier
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(Timeout);
-            ChatResult result = await target.Inference.SendChatAsync(target.Http, request, new ModelThinking { Enabled = false }, timeout.Token);
+            ChatResult result = await target.Inference.SendChatAsync(target.Http, request, null, timeout.Token);
             if (result.Response == null)
             {
                 return (null, result.Error ?? "no reply");
@@ -189,7 +189,7 @@ public class Classifier
         return new ChatRequest
         {
             Model = model,
-            MaxTokens = 64,
+            MaxTokens = MaxReplyTokens,
             Messages =
             [
                 new Message { Role = Role.User, Content = $"First request:\n{request}\n\nStart of the reply:\n{(reply.Length == 0 ? "(none)" : reply)}\n\n{titlePrompt}" }
