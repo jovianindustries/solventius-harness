@@ -709,7 +709,20 @@ public static class SelfTest
         Expect(SessionData.RemovesTool(SessionMode.Restricted, new RunShell()) && !SessionData.RemovesTool(SessionMode.Auto, new RunShell()), "Restricted mode does not remove run_shell");
         Expect(ShellAllowList.IsReadOnly("git status"), "git status is not on the read-only shell list");
         Expect(!ShellAllowList.IsReadOnly("git status; rm -rf x"), "a chained shell command passed the read-only list");
+        ws.Session.SetSessionMode(SessionMode.Auto);
+        ws.Session.MarkUntrusted("web_fetch");
+        ws.Session.KnownUrls.AddFrom("a link (https://example.com/page).");
+        Expect(ToolApproval.IsSink(new RunShell(), ArgsOf("""{"command":"echo x > a.txt"}"""), ws.Context), "with untrusted input, a writing shell command is not a sink");
+        Expect(!ToolApproval.IsSink(new RunShell(), ArgsOf("""{"command":"git status"}"""), ws.Context), "with untrusted input, git status became a sink");
+        Expect(!ToolApproval.IsSink(new WebFetch(), ArgsOf("""{"url":"https://example.com/page"}"""), ws.Context), "a URL from a result was not found again");
+        Expect(ToolApproval.IsSink(new WebFetch(), ArgsOf("""{"url":"https://example.com/page?d=x"}"""), ws.Context), "a new URL is not a sink");
+        Expect(UntrustedInput.Unwrap(UntrustedInput.Wrap("web_fetch", "text")) == "text", "the untrusted marker does not unwrap");
         return Task.CompletedTask;
+    }
+
+    private static Dictionary<string, JsonElement> ArgsOf(string json)
+    {
+        return JsonSerializer.Deserialize(json, Json.Api.DictionaryStringJsonElement)!;
     }
 
     private static async Task ShellExitCode(Workspace ws)

@@ -32,6 +32,13 @@ public class SessionData
 
     private readonly CancellationTokenSource _quit = new();
 
+    public SessionData()
+    {
+        ConfigGuard = new ConfigGuard(this);
+    }
+
+    public ConfigGuard ConfigGuard { get; }
+
     public string? SessionId { get; private set; } = SessionStore.NewId();
     public string? SessionTitle { get; set; }
     public DateTimeOffset SessionCreated { get; private set; } = DateTimeOffset.UtcNow;
@@ -115,8 +122,8 @@ public class SessionData
         new()
         {
             SessionMode = SessionMode.Auto,
-            ModelText = "tools run without asking; file tools stay inside the workspace; a classifier model checks shell commands that are not plainly read-only, and risky ones wait for the user's approval",
-            Description = "changes files in the workspace without asking; a classifier model checks shell commands and asks you about risky ones (default)",
+            ModelText = "tools run without asking; file tools stay inside the workspace; a classifier model checks shell commands that are not plainly read-only, and risky ones wait for the user's approval; after web or MCP results enter the conversation, such commands, new web addresses and memory writes wait for the user's approval",
+            Description = "changes files in the workspace without asking; a classifier model checks shell commands and asks you about risky ones; after web or MCP content, commands ask (default)",
             BlocksDict = new Dictionary<Risk, Decision>
             {
                 { Risk.ReadOnly, Decision.Allow },
@@ -151,6 +158,25 @@ public class SessionData
     ];
 
     public bool IsRestricted => GetCurrentSessionRiskSet?.SessionMode == SessionMode.Restricted;
+
+    private string? _untrustedSource;
+
+    public KnownUrls KnownUrls { get; } = new();
+    public SessionApprovals ApprovedWhileUntrusted { get; } = new();
+
+    public string? UntrustedSource => Volatile.Read(ref _untrustedSource);
+    public bool HasUntrustedInput => UntrustedSource != null;
+
+    public void MarkUntrusted(string source)
+    {
+        Interlocked.CompareExchange(ref _untrustedSource, source, null);
+    }
+
+    public void ClearUntrusted()
+    {
+        Volatile.Write(ref _untrustedSource, null);
+        ApprovedWhileUntrusted.Clear();
+    }
 
     public static bool RemovesTool(SessionMode mode, ITool tool)
     {

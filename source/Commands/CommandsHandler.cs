@@ -899,6 +899,7 @@ public class CommandHandler
         if (chosen.Count > 0)
         {
             string? saveProblem = disabled.Set(root, chosen, action == "off");
+            _sessionData.ConfigGuard.Accept(DisabledTools.PathIn(root));
             lines.Add($"{(action == "off" ? "Turned off" : "Turned on")} for this workspace: {string.Join(", ", chosen)}.");
             lines.Add(saveProblem ?? $"Saved in {DisabledTools.PathIn(root)}");
         }

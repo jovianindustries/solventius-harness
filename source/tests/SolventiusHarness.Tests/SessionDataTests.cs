@@ -6,6 +6,21 @@ namespace SolventiusHarness.Tests;
 public class SessionDataTests
 {
     [Fact]
+    public void Auto_mode_tells_the_model_that_web_and_mcp_results_make_commands_ask()
+    {
+        var auto = new SessionData().SessionRiskSets.Single(s => s.SessionMode == SessionMode.Auto);
+
+        Assert.Contains("after web or MCP results", auto.ModelText);
+        Assert.Contains("after web or MCP content", auto.Description);
+    }
+
+    [Fact]
+    public void A_new_session_has_no_untrusted_input()
+    {
+        Assert.False(new SessionData().HasUntrustedInput);
+    }
+
+    [Fact]
     public void Shift_tab_cycling_never_leaves_restricted_mode()
     {
         var session = new SessionData();

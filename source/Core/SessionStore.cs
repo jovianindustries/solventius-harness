@@ -11,6 +11,7 @@ public class SessionRecord
     public DateTimeOffset Updated { get; set; }
     public string? Model { get; set; }
     public string? Workspace { get; set; }
+    public bool Untrusted { get; set; }
     public List<Message> Messages { get; set; } = [];
 }
 

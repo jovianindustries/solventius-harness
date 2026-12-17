@@ -136,6 +136,7 @@ namespace SolventiusHarness.UI
             var parts = new List<(string, string)>
             {
                 (mode.ToString(), UiTheme.ModeColor(mode)),
+                (options.Untrusted() ? "untrusted input" : "", UiTheme.WarningLabel),
                 (options.Thinking() ?? "", UiTheme.StatsLine),
                 (options.Model() ?? "no model, pick one with /model", options.Model() is null ? UiTheme.WarningLabel : UiTheme.ToolMainArg),
                 (options.Backend() ?? "", UiTheme.StatsLine)

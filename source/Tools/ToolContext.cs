@@ -19,6 +19,7 @@ public class ToolContext(HarnessSettings harnessSettings, SessionData sessionDat
     public const int SmallContextTokens = 32768;
     public int? FixedContextSize { get; init; }
     public List<string>? SavedOutputs { get; init; }
+    public bool SubAgent { get; init; }
     public int ContextSize => FixedContextSize ?? Settings.AppState.ActiveModelConfig?.ContextSize ?? 16384;
     public bool SmallContext => ContextSize <= SmallContextTokens;
     public int ReadFileMaxChars => Math.Clamp(ContextSize / 2, 4000, 60000);

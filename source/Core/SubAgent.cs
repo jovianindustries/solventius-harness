@@ -150,7 +150,7 @@ public class SubAgent
                     tokens = (int)(result.Length / CharsPerToken);
                 }
                 used += tokens;
-                _ui.ShowToolResult($"{_description} › {name}", result, ResultView.Summary);
+                _ui.ShowToolResult($"{_description} › {name}", UntrustedInput.Unwrap(result), ResultView.Summary);
                 request.Messages.Add(new Message { Role = Role.Tool, ToolCallId = call.Id, Content = result });
             }
             _used = used;
