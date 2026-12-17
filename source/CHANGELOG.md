@@ -6,6 +6,20 @@ Versions follow [Semantic Versioning](https://semver.org/); before 1.0 any relea
 ## [Unreleased]
 
 ### Added
+
+- `/tools` turns tools off or on for the workspace, for example `/tools off run_shell web_fetch`. It works for built-in and MCP tools (`server__tool`). The list is saved in `.solv/.toolsignore` and loads at start and on `/clear`; the start screen shows what is off. The model never sees a tool that is off and cannot turn it on again. `/tools` alone lists the tools. In the web UI: ☰ → Tools on or off.
+
+### Changed
+
+- The context bar in the footer also shows the tokens used and the context size, for example `(45k / 262k) 17%`.
+
+### Fixed
+
+- In one long turn, compaction kept far more than `compact_at` when the model has a large context (for example Gemini 4 Neon with 1M and `compact_at: 150000`). It then ran again at almost every step, and each run wiped the cache, which made requests expensive. It now keeps a quarter of `compact_at`. If compaction still runs on two steps in a row, a warning shows and automatic compaction pauses until your next message.
+
+## [0.21.3] - 2026-12-10
+
+### Added
 - `defer_tools_above` can now be set per backend and per model (`/model set defer_tools_above=0`). A model's value wins over its backend's, which wins over the general one. Set `0` on a Gemini backend: Gemini caches the start of each request, and loading a deferred tool changed the tool list and lost that cache.
 
 ### Fixed
@@ -734,3 +748,4 @@ First public demo build.
 [0.21.0]: https://github.com/jovianindustries/solventius-harness/releases/tag/v0.21.0
 [0.21.1]: https://github.com/jovianindustries/solventius-harness/releases/tag/v0.21.1
 [0.21.2]: https://github.com/jovianindustries/solventius-harness/releases/tag/v0.21.2
+[0.21.3]: https://github.com/jovianindustries/solventius-harness/releases/tag/v0.21.3

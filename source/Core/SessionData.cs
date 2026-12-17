@@ -44,6 +44,7 @@ public class SessionData
     public SessionUsage Usage { get; } = new();
     public SkillCatalog Skills { get; } = new();
     public Tools.DeferredTools DeferredTools { get; } = new();
+    public DisabledTools DisabledTools { get; } = new();
     public Scheduler Scheduler { get; } = new();
     public SessionApprovals Approvals { get; } = new();
     public FileLocks FileLocks { get; } = new();
@@ -159,7 +160,8 @@ public class SessionData
     public bool ToolRemoved(ITool tool)
     {
         return RemovesTool(GetCurrentSessionRiskSet?.SessionMode ?? SessionMode.Auto, tool)
-            || Headless != null && tool is AskUserQuestion or EnterPlanMode or ExitPlanMode or ScheduleWakeup or Cron;
+            || Headless != null && tool is AskUserQuestion or EnterPlanMode or ExitPlanMode or ScheduleWakeup or Cron
+            || DisabledTools.Contains(tool.Name);
     }
 
     public bool SetSessionMode(SessionMode mode)

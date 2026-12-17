@@ -270,7 +270,7 @@ public class ToolContext(HarnessSettings harnessSettings, SessionData sessionDat
 
     private bool IsBlocked(string root, string full)
     {
-        if (full.Equals(Path.GetFullPath(WorkspaceIgnores.WorkspaceBlockFile(root)), PathComparison))
+        if (WorkspaceIgnores.IsControlFile(root, full))
         {
             return true;
         }

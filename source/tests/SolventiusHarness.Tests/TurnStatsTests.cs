@@ -124,6 +124,7 @@ public class TurnStatsTests
         stats.SetContext(250, 1000);
 
         Assert.Equal(("context 250 / 1,000 (25%)", 25), stats.LastContext);
+        Assert.Equal((250, 1000), stats.LastContextTokens);
     }
 
     [Fact]
@@ -135,5 +136,15 @@ public class TurnStatsTests
         stats.SetContext(250, 0);
 
         Assert.Null(stats.LastContext);
+        Assert.Null(stats.LastContextTokens);
+    }
+
+    [Fact]
+    public void Add_keeps_the_used_tokens_and_the_context_size()
+    {
+        var stats = new TurnStats();
+        stats.Add(new Timings { PromptN = 600, CacheN = 50, PredictedN = 100 }, 1000);
+
+        Assert.Equal((750, 1000), stats.LastContextTokens);
     }
 }

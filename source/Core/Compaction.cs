@@ -6,6 +6,8 @@ public sealed class Compaction(ChatRequest chat, TurnHistory turn, Func<ContextH
 {
     private Timings? _timings;
     private bool _usageSeen;
+    private bool _summarizedLastStep;
+    private bool _paused;
 
     public Timings? Timings
     {
@@ -29,8 +31,18 @@ public sealed class Compaction(ChatRequest chat, TurnHistory turn, Func<ContextH
         return new Timings { PromptN = input - cached, CacheN = cached, PredictedN = usage.CompletionTokens ?? 0 };
     }
 
+    public void NewTurn()
+    {
+        _summarizedLastStep = false;
+        _paused = false;
+    }
+
     public async Task AutoAsync(CancellationToken ct)
     {
+        if (_paused)
+        {
+            return;
+        }
         int countBefore = chat.Messages!.Count;
         ContextHandler handler = context()!;
         CompactOutcome? outcome = await handler.VerifyAutoCompact(Used > 0 || _usageSeen ? Used : handler.EstimateUsedBeforeNew(), ct);
@@ -39,6 +51,13 @@ public sealed class Compaction(ChatRequest chat, TurnHistory turn, Func<ContextH
             report.Outcome(outcome);
         }
         Apply(outcome, countBefore);
+        bool summarized = outcome?.Summarized == true;
+        if (summarized && _summarizedLastStep)
+        {
+            _paused = true;
+            ui.ShowWarning(Warning.CompactionRepeats(handler.Trigger()).Message);
+        }
+        _summarizedLastStep = summarized;
     }
 
     public async Task NowAsync(string? focus, CancellationToken ct)
