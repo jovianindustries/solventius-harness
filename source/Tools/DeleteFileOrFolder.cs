@@ -146,11 +146,10 @@ public class DeleteFileOrFolder : ITool
             AttributesToSkip = FileAttributes.ReparsePoint
         };
         string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(context.SessionData.WorkspaceRoot ?? folder));
-        string blockFile = Path.GetFullPath(WorkspaceIgnores.WorkspaceBlockFile(root));
         var ignores = context.Ignores;
         bool checkRules = ignores is { Blocked.Count: > 0 };
         return new DirectoryInfo(folder).EnumerateFileSystemInfos("*", options)
-            .Any(entry => entry.FullName.Equals(blockFile, ToolContext.PathComparison)
+            .Any(entry => WorkspaceIgnores.IsControlFile(root, entry.FullName)
                 || context.RefuseGitWrite(entry.FullName) != null
                 || (checkRules && ignores!.IsBlocked(Path.GetRelativePath(root, entry.FullName).Replace('\\', '/'), entry is DirectoryInfo)));
     }

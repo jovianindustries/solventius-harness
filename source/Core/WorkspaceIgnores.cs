@@ -92,6 +92,13 @@ public sealed class WorkspaceIgnores
         return Path.Combine(workspaceRoot, AppFolder.ConfigFolder, BlockFile);
     }
 
+    public static bool IsControlFile(string workspaceRoot, string full)
+    {
+        var comparison = Tools.ToolContext.PathComparison;
+        return full.Equals(Path.GetFullPath(WorkspaceBlockFile(workspaceRoot)), comparison)
+            || full.Equals(Path.GetFullPath(DisabledTools.PathIn(workspaceRoot)), comparison);
+    }
+
     public bool IsSkipped(string relPath, bool isDir)
     {
         string[] parts = relPath.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries);
@@ -165,7 +172,7 @@ public sealed class WorkspaceIgnores
     private static bool BlockedIn(string root, string full, WorkspaceIgnores ignores)
     {
         var comparison = Tools.ToolContext.PathComparison;
-        if (full.Equals(Path.GetFullPath(WorkspaceBlockFile(root)), comparison))
+        if (IsControlFile(root, full))
         {
             return true;
         }

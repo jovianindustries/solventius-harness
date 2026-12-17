@@ -39,6 +39,8 @@ public static class WebCommands
 
         new(Commands.Approvals, "Safety", "Allowed actions", "What you allowed with \"Always\" in this session"),
         new(Commands.Revoke, "Safety", "Ask again for an action", "Take back an \"Always\" answer", WebInput.Pick, "Which action must ask again?"),
+        new(Commands.Tools, "Safety", "Tools on or off", "Turn tools off for this workspace; the model cannot turn them on", WebInput.Text,
+            "off <name>, on <name>, or empty to list the tools.", Optional: true),
 
         new(Commands.Context, "Info", "Context usage", "How full the model's memory is"),
         new(Commands.Cost, "Info", "Tokens and cost", "Tokens used this session per model"),

@@ -24,6 +24,7 @@ public record Warning(string Message)
     public static Warning DuplicateModelId(string id, string? kept, string? hidden) => new($"Model '{id}' is on backends '{kept}' and '{hidden}'; solv uses the one on '{kept}'. Rename it on one server to use both.");
     public static Warning BackendHasNoModels(string? name, string? reason = null) => new(string.IsNullOrWhiteSpace(reason) ? $"Backend '{name}' lists no models (server down or empty)." : $"Backend '{name}' lists no models: {reason}");
     public static Warning BackendNotDetected(string? name) => new($"Backend '{name}' could not be detected (server down, or not a known type); only models from user_models can be used.");
+    public static Warning CompactionRepeats(int trigger) => new($"Compaction ran on two steps in a row and the conversation is still above {trigger} tokens; automatic compaction is paused until your next message. Use /compact or /clear if needed.");
     public static Warning CompactAtAboveBudget(string model, int compactAt, int budget) => new($"Model '{model}': compact_at {compactAt} leaves too little room for an answer; compaction will start at {budget} tokens instead.");
     public static Warning ContextSizeMismatch(string model, int settings, int server) => new($"Model '{model}': context_size {settings} in settings.json differs from the server's {server}; using {settings}.");
     public static Warning SavedModelNotAvailable(string model) => new($"The saved model '{model}' is not available now (server down or model removed); pick one with /model.");

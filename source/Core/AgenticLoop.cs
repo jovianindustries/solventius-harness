@@ -44,6 +44,7 @@ public class AgenticLoop
     private readonly McpManager? _mcp;
     private int _mcpVersion = -1;
     private bool _toolsRestricted;
+    private int _disabledVersion = -1;
     private List<TurnMetrics>? _headlessMetrics;
     private bool _lastTurnDone;
     private bool _stepLimitHit;
@@ -205,6 +206,10 @@ public class AgenticLoop
         _chatRequest.Messages = [new Message { Role = Role.System, Content = _systemPrompt.Build() }];
         _systemPrompt.CheckHandoff();
         _sessionData.DeferredTools.Clear();
+        if (_sessionData.DisabledTools.Load(_sessionData.WorkspaceRoot) is { } toolsProblem)
+        {
+            _ui.ShowWarning(toolsProblem);
+        }
         _sessionData.Scheduler.Clear();
         _wakeupToolShown = false;
         RefreshTools();
@@ -219,7 +224,7 @@ public class AgenticLoop
 
     private void SyncModeTools()
     {
-        if (_sessionData.IsRestricted != _toolsRestricted)
+        if (_sessionData.IsRestricted != _toolsRestricted || _sessionData.DisabledTools.Version != _disabledVersion)
         {
             RefreshTools();
         }
@@ -256,6 +261,7 @@ public class AgenticLoop
         _chatRequest.Tools = [];
         _mcpVersion = _mcp?.Version ?? -1;
         _toolsRestricted = _sessionData.IsRestricted;
+        _disabledVersion = _sessionData.DisabledTools.Version;
         var deferredTools = _sessionData.DeferredTools;
         deferredTools.TakeChanged();
         IReadOnlyList<ITool> deferred = ToolSearch.Deferred(AllowedBuiltIn, AllowedMcp, _appState.ActiveModelConfig?.DeferToolsAbove ?? _userSettings.DeferToolsAbove);
@@ -304,6 +310,16 @@ public class AgenticLoop
         var model = _catalog.Find(_appState.ActiveModel);
         _ui.ClearScreen();
         _ui.ShowWelcome(model?.Id, model?.Endpoint, _sessionData.WorkspaceRoot, _sessionData.GetCurrentSessionRiskSet!.SessionMode, _models.WelcomeContext);
+        ShowDisabledTools();
+    }
+
+    private void ShowDisabledTools()
+    {
+        var builtIn = _toolsRegistry.Where(t => t is not ToolSearch).Select(t => t.Name).ToList();
+        foreach (string line in DisabledTools.StartLines(_sessionData.DisabledTools.Sorted(), builtIn, _mcp?.Servers ?? []))
+        {
+            _ui.ShowInfo(line);
+        }
     }
 
     private void ShowContextEstimate()
@@ -627,6 +643,7 @@ public class AgenticLoop
             ResetContext();
         }
         _ui.ShowWelcome(startModel?.Id, startModel?.Endpoint, _sessionData.WorkspaceRoot, _sessionData.GetCurrentSessionRiskSet!.SessionMode, _models.WelcomeContext);
+        ShowDisabledTools();
         if (resumed != null)
         {
             _session.Replay();
@@ -880,6 +897,7 @@ public class AgenticLoop
     private async Task<bool> RunTurnAsync(CancellationToken ct)
     {
         int cutOffs = 0;
+        _compaction.NewTurn();
         for (int turn = 0; turn < MaxSteps; turn++)
         {
             await _compaction.AutoAsync(ct);

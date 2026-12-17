@@ -78,7 +78,9 @@ public class ToolSearch : ITool
     private const int LineChars = 120;
 
     public Risk Risk { get; } = Risk.ReadOnly;
-    public string Name => "tool_search";
+    public const string ToolName = "tool_search";
+
+    public string Name => ToolName;
     public Tool Definition => DefinitionFor([]);
 
     public static IReadOnlyList<ITool> Deferred(IReadOnlyList<ITool> builtIn, IReadOnlyList<ITool> mcp, int deferAbove)

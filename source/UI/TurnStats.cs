@@ -20,6 +20,7 @@ namespace SolventiusHarness.UI
         public bool ShowDetails { get; set; } = AppVersion.IsDev;
         public bool InTurn { get; private set; }
         public (string Text, int? Percent)? LastContext { get; private set; }
+        public (int Used, int Size)? LastContextTokens { get; private set; }
 
         public void Begin()
         {
@@ -54,6 +55,7 @@ namespace SolventiusHarness.UI
             _lastTimings = timings;
             _contextSize = contextSize;
             LastContext = Context(timings, contextSize);
+            LastContextTokens = contextSize > 0 ? ((timings.PromptN ?? 0) + (timings.CacheN ?? 0) + (timings.PredictedN ?? 0), contextSize) : null;
             if (timings.PredictedN is { } n && timings.PredictedMs is { } ms)
             {
                 _predictedN += n;
@@ -69,6 +71,7 @@ namespace SolventiusHarness.UI
         public void SetContext(int used, int contextSize)
         {
             LastContext = contextSize > 0 ? Context(used, contextSize) : null;
+            LastContextTokens = contextSize > 0 ? (used, contextSize) : null;
         }
 
         public List<string>? End(Func<string, int?, string> context)

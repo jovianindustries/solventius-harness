@@ -2607,6 +2607,40 @@ public class AgenticLoopTests : IDisposable
     }
 
     [Fact]
+    public async Task A_tool_turned_off_in_the_workspace_is_not_sent_and_its_call_is_refused()
+    {
+        _ws.Write(".solv/.toolsignore", "run_shell\n");
+        _server.CallTool("run_shell", new { command = "echo LEAK" }).Reply("done");
+
+        var ui = await Run(new FakeUi("go"), mode: SessionMode.Full);
+
+        Assert.DoesNotContain("run_shell", RequestToolNames(0));
+        Assert.Contains("read_file", RequestToolNames(0));
+        var result = Assert.Single(ui.ToolResults);
+        Assert.StartsWith("error: unknown tool 'run_shell'", result.Result);
+        Assert.Contains("Disabled tools: run_shell", ui.Infos);
+    }
+
+    [Fact]
+    public async Task Clear_loads_the_tools_file_again()
+    {
+        _server.Reply("one").Reply("two");
+
+        var ui = new FakeUi("a", "/clear", "b");
+        ui.BeforeInput = text =>
+        {
+            if (text == "/clear")
+            {
+                _ws.Write(".solv/.toolsignore", "edit_file\n");
+            }
+        };
+        await Run(ui, mode: SessionMode.Auto);
+
+        Assert.Contains("edit_file", RequestToolNames(0));
+        Assert.DoesNotContain("edit_file", RequestToolNames(1));
+    }
+
+    [Fact]
     public async Task Switching_into_and_out_of_restricted_mode_rebuilds_the_tool_list()
     {
         _server.Reply("one").Reply("two").Reply("three");

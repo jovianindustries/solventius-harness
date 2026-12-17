@@ -19,6 +19,8 @@ public class CommandHandler
     public Func<string, CancellationToken, Task>? RunMcp;
     public Func<string>? McpStatus;
     public Func<string, string>? McpTools;
+    public Func<IReadOnlyList<string>>? BuiltInToolNames;
+    public Func<IReadOnlyList<Mcp.McpServerState>>? McpServers;
     private string? _mcpRequest;
     private UI.Report? _report;
     public Func<UI.Report>? ShowContext;
@@ -91,6 +93,7 @@ public class CommandHandler
         _commandsDict.Add(Commands.SubAgents, (SetSubAgents, "/sub-agents [on|off] - Show or set whether the model may start sub-agents (saved in settings.json). Off does not stop the ones that run"));
         _commandsDict.Add(Commands.AgentLog, (ShowAgentLog, "/agent-log [number] - Open a sub-agent's live log in a new window (Alt+number while it runs). No number lists the logs"));
         _commandsDict.Add(Commands.Mcp, (Mcp, "/mcp [add|retry [name]|remove <name>|tools <name>] - MCP servers: apps and programs that give the model more tools. No value lists them and their status. add = a short setup in the terminal"));
+        _commandsDict.Add(Commands.Tools, (SetTools, $"/tools [off|on <name> ...] - List the tools, or turn tools off or on for this workspace (saved in .solv/{DisabledTools.FileName}). The model cannot change it. Built-in and MCP tools (server__tool)"));
         _commandsDict.Add(Commands.Changelog, (ShowChangelog,"/changelog - Show what changed in this version (after an update: everything since your previous version)"));
 
         _argsDict.Add(Arguments.ModelSelect, (ConsoleSelectModel, "--model <number|id> - Select a model", true));
@@ -380,6 +383,7 @@ public class CommandHandler
             Commands.SubAgents => _ => [new("on", "the model may start sub-agents"), new("off", "the model cannot start sub-agents")],
             Commands.Revoke => _ => [.. _sessionData.Approvals.Sorted().Select((a, i) => new CompletionItem((i + 1).ToString(), a)), new("all", "every tool asks again")],
             Commands.Update => _ => [new("nightly", "the newest build, also test builds")],
+            Commands.Tools => ToolValues,
             Commands.Mcp => _ => [new("add", "connect an app or a program (short setup)"), new("retry", "connect again"), new("remove", "remove a server"), new("disable", "turn a server off, keep its settings"), new("enable", "turn a disabled server on"), new("tools", "list a server's tools")],
             _ => _commandValues.GetValueOrDefault(command)
         };
@@ -822,6 +826,110 @@ public class CommandHandler
         }
         var lines = approvals.Select((a, i) => $"    {i + 1}. {a}");
         return $"Allowed for this session, without asking:\n{string.Join("\n", lines)}\n/revoke <number|tool|all> asks again. /reset clears the list.";
+    }
+
+    private IReadOnlyList<string> BuiltInTools()
+    {
+        return [.. (BuiltInToolNames?.Invoke() ?? []).Where(n => n != Tools.ToolSearch.ToolName)];
+    }
+
+    private IReadOnlyList<Mcp.McpServerState> Servers()
+    {
+        return McpServers?.Invoke() ?? [];
+    }
+
+    private string SetTools(string command)
+    {
+        var parts = command.Split(' ', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        string action = parts.Length > 1 ? parts[1].ToLowerInvariant() : "";
+        var names = parts.Skip(2).ToList();
+        string? root = _sessionData.WorkspaceRoot;
+        var disabled = _sessionData.DisabledTools;
+        if (action is "" or "list")
+        {
+            return DisabledTools.Listing(disabled.Sorted(), BuiltInTools(), Servers(), root == null ? null : DisabledTools.PathIn(root));
+        }
+        if (action is not ("off" or "on"))
+        {
+            return $"Unknown /tools action '{action}'. Use off or on, or no value to list the tools.";
+        }
+        if (names.Count == 0)
+        {
+            return $"Usage: /tools {action} <name> [name ...]";
+        }
+        if (root == null)
+        {
+            return "There is no workspace. Set one with /set-workspace first.";
+        }
+        List<string> chosen = [];
+        List<string> problems = [];
+        foreach (string name in names)
+        {
+            if (action == "on")
+            {
+                if (disabled.Contains(name))
+                {
+                    chosen.Add(name);
+                }
+                else
+                {
+                    problems.Add($"{name} is not turned off.");
+                }
+                continue;
+            }
+            if (name.Equals(Tools.ToolSearch.ToolName, StringComparison.OrdinalIgnoreCase))
+            {
+                problems.Add($"{name} cannot be turned off. Turn off the tools it loads instead.");
+            }
+            else if (KnownTool(name) is { } known)
+            {
+                chosen.Add(known);
+            }
+            else if (DisabledTools.ServerPrefix(name, Servers()) is { } server && Servers().Any(s => s.Name.Equals(server, StringComparison.OrdinalIgnoreCase)))
+            {
+                chosen.Add(name);
+                problems.Add($"{name} is not a tool of {server} now. It stays off if {server} adds it.");
+            }
+            else
+            {
+                problems.Add($"Unknown tool: {name}. /tools lists them.");
+            }
+        }
+        var lines = new List<string>();
+        if (chosen.Count > 0)
+        {
+            string? saveProblem = disabled.Set(root, chosen, action == "off");
+            lines.Add($"{(action == "off" ? "Turned off" : "Turned on")} for this workspace: {string.Join(", ", chosen)}.");
+            lines.Add(saveProblem ?? $"Saved in {DisabledTools.PathIn(root)}");
+        }
+        lines.AddRange(problems);
+        return string.Join("\n", lines);
+    }
+
+    private string? KnownTool(string name)
+    {
+        return BuiltInTools().Concat(Servers().SelectMany(s => s.Tools).Select(t => t.Name))
+            .FirstOrDefault(n => n.Equals(name, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private IReadOnlyList<CompletionItem> ToolValues(string partial)
+    {
+        if (!partial.Contains(' '))
+        {
+            return [new("off", "turn tools off for this workspace", true), new("on", "turn tools on again", true)];
+        }
+        string start = partial[..(partial.LastIndexOf(' ') + 1)];
+        if (start.StartsWith("on ", StringComparison.OrdinalIgnoreCase))
+        {
+            return [.. _sessionData.DisabledTools.Sorted().Select(n => new CompletionItem(start + n, "turned off"))];
+        }
+        if (start.StartsWith("off ", StringComparison.OrdinalIgnoreCase))
+        {
+            return [.. BuiltInTools().Concat(Servers().SelectMany(s => s.Tools).Select(t => t.Name))
+                .Where(n => !_sessionData.DisabledTools.Contains(n))
+                .Select(n => new CompletionItem(start + n, "turn off", false, start + n))];
+        }
+        return [];
     }
 
     private string SetSubAgents(string command)

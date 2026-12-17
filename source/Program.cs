@@ -230,6 +230,8 @@ public static class Program
         };
         commandHandler.McpStatus = mcp.Describe;
         commandHandler.McpTools = mcp.DescribeTools;
+        commandHandler.BuiltInToolNames = () => [.. toolsRegistry.Select(t => t.Name)];
+        commandHandler.McpServers = () => mcp.Servers;
         commandHandler.RunMcp = (request, ct) => McpCommands.RunAsync(request, mcp, ui, () => SettingsFile.SaveAsync(settings, SettingsFile.DefaultPath), ct);
 #if WEB
         ui = Web.WebModule.Attach(args, ui, () => spectreUi?.Editor, settings, sessionData, catalog, commandHandler, logger, mcp);

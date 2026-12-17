@@ -61,6 +61,7 @@ public sealed class FakeUi : IUserInterface
     }
 
     public List<string?> PromptTargets { get; } = [];
+    public Action<string?>? BeforeInput { get; set; }
 
     public async Task<string?> ReadInputAsync(SessionMode mode, CancellationToken ct, string? target = null)
     {
@@ -68,7 +69,9 @@ public sealed class FakeUi : IUserInterface
         PromptTargets.Add(target);
         if (_inputs.Count > 0)
         {
-            return _inputs.Dequeue();
+            var input = _inputs.Dequeue();
+            BeforeInput?.Invoke(input);
+            return input;
         }
         if (CanWake)
         {

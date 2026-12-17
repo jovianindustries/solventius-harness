@@ -32,6 +32,7 @@ public static class Commands
     public const string SubAgents = "sub-agents";
     public const string Restart = "restart";
     public const string Mcp = "mcp";
+    public const string Tools = "tools";
 }
 
 public static class Arguments
