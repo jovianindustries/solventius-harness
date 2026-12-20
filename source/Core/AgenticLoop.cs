@@ -189,10 +189,11 @@ public class AgenticLoop
     {
         _systemPrompt.UseHandoff = !resumed;
         _session.NewIfSaved();
-        _compaction.Timings = null;
+        _compaction.Reset();
         _turn.Reset();
         _userRequest = null;
         _sessionData.Approvals.Clear();
+        _sessionData.ClearUntrusted();
         _sessionData.SubAgentsPreApproved = false;
         _agents.StopAll();
         _sessionData.Skills.Reload(_sessionData).ForEach(_ui.ShowWarning);
@@ -336,6 +337,10 @@ public class AgenticLoop
         {
             return false;
         }
+        if (!loaded)
+        {
+            _compaction.Reset();
+        }
 
         _toolContext = new ToolContext(_settings, _sessionData, _toolHttpClient, _ui) { Catalog = _catalog, SavedOutputs = _savedOutputs, RunSubAgent = (request, token) => _launcher.RunAsync(request, CurrentMainModel(), token) };
         _chatRequest.Model = model.Id;
@@ -384,11 +389,11 @@ public class AgenticLoop
             {
                 if (agentsDone)
                 {
-                    await RunAgentResultTurnAsync(loopToken);
+                    await RunAgentResultTurnAsync(stop.Token);
                 }
                 else if (!string.IsNullOrWhiteSpace(message))
                 {
-                    await HandleMessageAsync(message!, loopToken, fromTool);
+                    await HandleMessageAsync(message!, stop.Token, fromTool);
                 }
             }
             catch (Exception e) when (e is not OperationCanceledException || !stop.IsCancellationRequested)
@@ -857,6 +862,17 @@ public class AgenticLoop
                 _ui.ShowTurnMetrics(metrics);
                 _headlessMetrics?.Add(metrics);
             }
+            try
+            {
+                if (await _sessionData.ConfigGuard.CheckAsync(_ui, _sessionData.QuitToken) is { } note)
+                {
+                    _ui.ShowWarning(note);
+                    _turn.Carry(note);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
         }
     }
 
@@ -988,7 +1004,7 @@ public class AgenticLoop
                 result = $"error: the tool ran, but its result ({result.Length} chars) is too large for the free context and was not added. Ask for a smaller part, for example read_file with start_line and end_line.";
             }
             var images = TakeResultImages(ref result);
-            _ui.ShowToolResult(call.Function?.Name!, result, ResultViewFor(call));
+            _ui.ShowToolResult(call.Function?.Name!, UntrustedInput.Unwrap(result), ResultViewFor(call));
 
             _chatRequest.Messages!.Add(new Message { Role = Role.Tool, ToolCallId = call.Id, Content = result, Images = images });
             _sessionData.Skills.CommitLoad();
@@ -1035,6 +1051,7 @@ public class AgenticLoop
                 continue;
             }
             _ui.ShowUserMessage(steering);
+            _sessionData.KnownUrls.AddFrom(steering);
             _chatRequest.Messages!.Add(new Message { Role = Role.User, Content = steering });
             _userRequest = steering;
         }
@@ -1069,8 +1086,14 @@ public class AgenticLoop
         }
 
         Message lastReply = lastResponse.Choices![0].Message!;
+        if (!string.IsNullOrEmpty(lastReply.ReasoningContent) && !_sender.ReasoningShown)
+        {
+            _ui.ShowReasoning(lastReply.ReasoningContent, _userSettings.ShowReasoning);
+        }
         _ui.ShowReply(lastReply.Content ?? "");
         WarnIfCutOff(lastResponse);
+        _compaction.Timings = (lastResponse.Timings ?? Compaction.FromUsage(lastResponse.Usage))!;
+        _ui.ShowStats(_compaction.Timings, _models.ContextSize);
         _chatRequest.Messages.Add(lastReply.ToolCalls is { Count: > 0 } ? lastReply with { ToolCalls = null, ResponseItems = WithoutCalls(lastReply.ResponseItems) } : lastReply);
 
         return true;

@@ -56,6 +56,7 @@ public static class Program
 #endif
 
         var sessionData = new SessionData();
+        SettingsFile.Saved += sessionData.ConfigGuard.Accept;
         sessionData.History = new SessionStore(Path.Combine(sessionData.AppFolder, sessionData.ConfigFolder, SessionStore.FolderName));
         using var budget = headless is null ? null : new HeadlessBudget(headless.Timeout, headless.WallTimeout);
         IUserInterface ui = budget is not null ? new HeadlessUi(headless!.Quiet ? null : new ConsoleUi(), budget)
@@ -297,6 +298,7 @@ public static class Program
             Backend = () => catalog.Find(settings.AppState.ActiveModel)?.Backend?.Label,
             Thinking = () => settings.AppState.ActiveModel is { } model ? ModelThinking.Label(settings.AppState.ModelThinking.GetValueOrDefault(model)) : null,
             Workspace = () => sessionData.WorkspaceRoot,
+            Untrusted = () => sessionData.HasUntrustedInput,
             CycleMode = () => sessionData.CycleMode()
         });
         startupWarnings.ForEach(w => ui.ShowWarning(w.Message));

@@ -44,6 +44,7 @@ public sealed class TurnHistory(ChatRequest chat, SessionData sessionData, TurnI
     public int AddUserMessage(string message, IReadOnlyList<ImagePart> newImages)
     {
         _loadedBefore = sessionData.Skills.LoadedNames();
+        sessionData.KnownUrls.AddFrom(message);
         if (ModeNote != null)
         {
             message = $"{ModeNote}\n\n{message}";

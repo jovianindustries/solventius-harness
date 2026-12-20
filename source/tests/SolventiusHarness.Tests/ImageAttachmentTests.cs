@@ -482,4 +482,37 @@ public sealed class ImageAttachmentTests : IDisposable
         Assert.Equal("good.png", Assert.Single(result.Images).Name);
         Assert.Single(result.Errors);
     }
+
+    [Fact]
+    public void Tool_images_respect_the_history_image_count_cap()
+    {
+        var ui = new FakeUi();
+        var turnImages = new TurnImages(new SessionData(), new AppState(), ui);
+        var history = new List<Message>();
+        var incoming = Enumerable.Range(1, ImageAttachment.MaxHistoryImages + 3)
+            .Select(i => new ImagePart { Name = $"{i}.png", MediaType = "image/png", Base64 = "AA==", Width = 10, Height = 10, Bytes = 100 })
+            .ToList();
+
+        var fitting = turnImages.FitToolImages(incoming, history);
+
+        Assert.Equal(ImageAttachment.MaxHistoryImages, fitting.Count);
+        Assert.Equal(3, ui.Errors.Count);
+    }
+
+    [Fact]
+    public void Oversized_incoming_image_does_not_prune_older_images()
+    {
+        var ui = new FakeUi();
+        var turnImages = new TurnImages(new SessionData(), new AppState(), ui);
+        var existing = new ImagePart { Name = "old.png", MediaType = "image/png", Base64 = "AA==", Width = 10, Height = 10, Bytes = 100 };
+        var history = new List<Message> { new() { Role = Role.User, Content = "old", Images = [existing] } };
+        var oversized = new ImagePart { Name = "huge.png", MediaType = "image/png", Base64 = "AA==", Width = 10, Height = 10, Bytes = ImageAttachment.MaxTotalBytes + 1 };
+
+        var fitting = turnImages.FitToolImages([oversized], history);
+
+        Assert.Empty(fitting);
+        Assert.Single(history[0].Images!);
+        Assert.Equal("old.png", history[0].Images![0].Name);
+        Assert.Single(ui.Errors);
+    }
 }

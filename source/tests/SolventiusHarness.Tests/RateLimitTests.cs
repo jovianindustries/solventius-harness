@@ -85,4 +85,15 @@ public class RateLimitTests
         Assert.Equal("HTTP 429: busy", result.Error);
         Assert.Equal(TimeSpan.FromSeconds(3), result.RetryAfter);
     }
+
+    [Fact]
+    public void Oversized_retry_delay_in_body_does_not_throw()
+    {
+        using var resp = TooMany();
+
+        var wait = RateLimit.RetryAfter(resp, "{\"retryDelay\":\"999999999999999999999s\"}");
+
+        Assert.NotNull(wait);
+        Assert.True(wait > TimeSpan.FromMinutes(1));
+    }
 }

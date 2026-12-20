@@ -19,6 +19,7 @@ public class ToolContext(HarnessSettings harnessSettings, SessionData sessionDat
     public const int SmallContextTokens = 32768;
     public int? FixedContextSize { get; init; }
     public List<string>? SavedOutputs { get; init; }
+    public bool SubAgent { get; init; }
     public int ContextSize => FixedContextSize ?? Settings.AppState.ActiveModelConfig?.ContextSize ?? 16384;
     public bool SmallContext => ContextSize <= SmallContextTokens;
     public int ReadFileMaxChars => Math.Clamp(ContextSize / 2, 4000, 60000);
@@ -283,6 +284,7 @@ public class ToolContext(HarnessSettings harnessSettings, SessionData sessionDat
     }
 
     private string GlobalSkillsRoot => Path.TrimEndingDirectorySeparator(Path.GetFullPath(SessionData.GlobalSkillsFolder));
+    private string UserSkillsRoot => Path.TrimEndingDirectorySeparator(Path.GetFullPath(SessionData.UserSkillsFolder));
 
     public bool IsUnderGlobalSkills(string fullPath)
     {
@@ -382,7 +384,11 @@ public class ToolContext(HarnessSettings harnessSettings, SessionData sessionDat
             {
                 return true;
             }
-            string[] roots = [GlobalSkillsRoot, RealPath(GlobalSkillsRoot) ?? GlobalSkillsRoot];
+            string[] roots =
+            [
+                GlobalSkillsRoot, RealPath(GlobalSkillsRoot) ?? GlobalSkillsRoot,
+                UserSkillsRoot, RealPath(UserSkillsRoot) ?? UserSkillsRoot
+            ];
             return roots.Any(root => new[] { full, real }.Any(path => IsUnder(path, root) || (orHoldsThem && (path.Equals(root, PathComparison) || IsUnder(root, path)))));
         }
         catch (Exception e) when (e is ArgumentException or PathTooLongException)

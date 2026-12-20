@@ -144,4 +144,13 @@ public class CredentialsTests : IDisposable
 
         Assert.False(File.Exists(FilePath + ".tmp"));
     }
+
+    [Fact]
+    public void File_is_owner_only_on_windows()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Windows ACL test");
+        Credentials.Save(FilePath, "gemini", "key-1");
+
+        Assert.True(OwnerOnly.IsOwnerOnlyFile(FilePath));
+    }
 }

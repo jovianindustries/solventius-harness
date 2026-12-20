@@ -126,7 +126,7 @@ public sealed class SubAgentLauncher(
             var prompt = new SystemPrompt(settings.UserSettings, sessionData, backgroundUi) { UseHandoff = false, UseSkills = false };
             prompt.SetContextSize(target.ContextSize);
             var savedOutputs = new List<string>();
-            var subContext = new ToolContext(settings, sessionData, toolHttp, backgroundUi) { FixedContextSize = target.ContextSize, SavedOutputs = savedOutputs };
+            var subContext = new ToolContext(settings, sessionData, toolHttp, backgroundUi) { FixedContextSize = target.ContextSize, SavedOutputs = savedOutputs, SubAgent = true };
             var checkTarget = new ShellCheckTarget(main.Http, main.Inference, active.Id, main.UserRequest);
             var agentApproval = new ToolApproval(sessionData, backgroundUi, (command, token) => checks.CheckForSubAgentAsync(command, checkTarget, token));
             var agent = new SubAgent(request.Description, target, [.. agentTools.Select(t => new Tool { Type = t.Definition.Type, Function = t.Definition.Function })],

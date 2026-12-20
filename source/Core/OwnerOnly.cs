@@ -93,17 +93,57 @@ public static class OwnerOnly
         new DirectoryInfo(folder).SetAccessControl(security);
     }
 
-    public static void Restrict(string path)
+    public static bool IsOwnerOnlyFile(string path)
     {
-        if (OperatingSystem.IsWindows())
+        if (!OperatingSystem.IsWindows())
+        {
+            return (File.GetUnixFileMode(path) & (UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute)) == 0;
+        }
+        return IsOwnerOnlyWindowsFile(path);
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static bool IsOwnerOnlyWindowsFile(string path)
+    {
+        var security = new FileInfo(path).GetAccessControl();
+        var allowed = AllowedSids();
+        return security.AreAccessRulesProtected
+            && security.GetAccessRules(true, true, typeof(System.Security.Principal.SecurityIdentifier))
+                .Cast<System.Security.AccessControl.FileSystemAccessRule>()
+                .All(r => allowed.Contains((System.Security.Principal.SecurityIdentifier)r.IdentityReference));
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static void RestrictWindowsFile(string path)
+    {
+        if (IsOwnerOnlyWindowsFile(path))
         {
             return;
         }
+        var security = new System.Security.AccessControl.FileSecurity();
+        security.SetAccessRuleProtection(true, false);
+        foreach (var sid in AllowedSids())
+        {
+            security.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(sid, System.Security.AccessControl.FileSystemRights.FullControl,
+                System.Security.AccessControl.AccessControlType.Allow));
+        }
+        new FileInfo(path).SetAccessControl(security);
+    }
+
+    public static void Restrict(string path)
+    {
         try
         {
-            File.SetUnixFileMode(path, Mode);
+            if (OperatingSystem.IsWindows())
+            {
+                RestrictWindowsFile(path);
+            }
+            else
+            {
+                File.SetUnixFileMode(path, Mode);
+            }
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException or PlatformNotSupportedException or System.Security.SecurityException)
         {
         }
     }

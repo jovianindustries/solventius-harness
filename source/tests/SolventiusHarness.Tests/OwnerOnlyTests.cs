@@ -43,4 +43,16 @@ public sealed class OwnerOnlyTests : IDisposable
         Assert.Null(OwnerOnly.RestrictFolder(_folder));
         Assert.True(OwnerOnly.IsOwnerOnlyFolder(_folder));
     }
+
+    [Fact]
+    public void A_restricted_file_is_owner_only()
+    {
+        Directory.CreateDirectory(_folder);
+        string file = Path.Combine(_folder, "secret.txt");
+        File.WriteAllText(file, "x");
+
+        OwnerOnly.Restrict(file);
+
+        Assert.True(OwnerOnly.IsOwnerOnlyFile(file));
+    }
 }

@@ -127,6 +127,103 @@ public class SkillTests : IDisposable
         Assert.Equal("from workspace", _ws.Session.Skills.Find("shared")!.Description);
     }
 
+    private string WriteUserSkill(string folder, string text)
+    {
+        string path = Path.Combine(_ws.Session.UserSkillsFolder, folder, "SKILL.md");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, text);
+        return path;
+    }
+
+    [Fact]
+    public void Loader_reads_the_user_agents_skills_folder()
+    {
+        WriteUserSkill("from-home", SkillText("from-home"));
+
+        Assert.Empty(Reload());
+
+        var skill = Assert.Single(UserSkills);
+        Assert.Equal("from-home", skill.Name);
+        Assert.Equal(_ws.Session.UserSkillsFolder, skill.Root);
+    }
+
+    [Fact]
+    public void Global_skill_wins_over_a_user_skill_without_a_warning()
+    {
+        WriteUserSkill("shared", SkillText("shared", "from user"));
+        WriteGlobalSkill("shared", SkillText("shared", "from global"));
+
+        Assert.Empty(Reload());
+
+        Assert.Equal("from global", _ws.Session.Skills.Find("shared")!.Description);
+    }
+
+    [Fact]
+    public void User_skill_wins_over_a_built_in_skill()
+    {
+        string name = SkillCatalog.BuiltIns[0].Name;
+        WriteUserSkill(name, SkillText(name, "from user"));
+
+        Assert.Empty(Reload());
+
+        Assert.Equal("from user", _ws.Session.Skills.Find(name)!.Description);
+    }
+
+    [Fact]
+    public void Workspace_skill_wins_over_a_user_skill_and_names_it_in_the_warning()
+    {
+        WriteUserSkill("shared", SkillText("shared", "from user"));
+        WriteWorkspaceSkill("shared", SkillText("shared", "from workspace"));
+
+        Assert.Contains("replaces the user skill", Assert.Single(Reload()));
+
+        Assert.Equal("from workspace", _ws.Session.Skills.Find("shared")!.Description);
+    }
+
+    [Fact]
+    public void Two_skills_with_one_name_in_the_same_folder_give_a_warning_and_the_later_one_wins()
+    {
+        WriteUserSkill("my-review", SkillText("review", "first"));
+        WriteUserSkill("review", SkillText("review", "second"));
+
+        var warning = Assert.Single(Reload());
+
+        Assert.Contains($"Two skills in {_ws.Session.UserSkillsFolder} have the name review", warning);
+        Assert.Contains("my-review", warning);
+        Assert.Equal("second", _ws.Session.Skills.Find("review")!.Description);
+    }
+
+    [Fact]
+    public void Two_workspace_skills_with_one_name_give_only_the_same_folder_warning()
+    {
+        WriteWorkspaceSkill("a", SkillText("dup", "first"));
+        WriteWorkspaceSkill("b", SkillText("dup", "second"));
+
+        Assert.Contains("Two skills in", Assert.Single(Reload()));
+        Assert.Equal("second", _ws.Session.Skills.Find("dup")!.Description);
+    }
+
+    [Fact]
+    public void Workspace_in_the_user_folder_scans_agents_skills_once_without_warnings()
+    {
+        _ws.Session.UserSkillsFolder = _ws.PathOf(Path.Combine(".agents", "skills"));
+        WriteWorkspaceSkill("alpha");
+
+        Assert.Empty(Reload());
+
+        Assert.Equal(_ws.Root, Assert.Single(UserSkills).Root);
+    }
+
+    [Fact]
+    public async Task Extra_file_is_read_from_a_user_skill_outside_the_workspace()
+    {
+        string skillFile = WriteUserSkill("alpha", SkillText("alpha"));
+        File.WriteAllText(Path.Combine(Path.GetDirectoryName(skillFile)!, "extra.md"), "extra text");
+        Reload();
+
+        Assert.Contains("extra text", await Use(new { name = "alpha", file = "extra.md" }));
+    }
+
     [Fact]
     public void A_workspace_skill_that_hides_a_built_in_skill_gives_a_warning()
     {
