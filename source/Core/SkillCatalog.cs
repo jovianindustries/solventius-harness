@@ -30,6 +30,7 @@ public class SkillCatalog
     private readonly Dictionary<string, string> _arguments = new(StringComparer.OrdinalIgnoreCase);
     private string? _pendingLoad;
     private string _globalRoot = "";
+    private string _userRoot = "";
 
     public static IReadOnlyList<Skill> BuiltIns => BuiltInSkills.Value;
 
@@ -164,7 +165,7 @@ public class SkillCatalog
 
     private static string? SkillFolderOf(SessionData session, string changedPath)
     {
-        var roots = new List<string> { session.GlobalSkillsFolder };
+        var roots = new List<string> { session.GlobalSkillsFolder, session.UserSkillsFolder };
         if (session.WorkspaceRoot is { } workspace)
         {
             roots.Add(Path.Combine(workspace, ".agents", "skills"));
@@ -191,10 +192,16 @@ public class SkillCatalog
     {
         _skills.Clear();
         _globalRoot = session.GlobalSkillsFolder;
+        _userRoot = session.UserSkillsFolder;
         var warnings = new List<string>();
         foreach (var skill in BuiltIns)
         {
             _skills[skill.Name] = skill;
+        }
+        string? workspaceSkills = session.WorkspaceRoot is { } root ? Path.Combine(root, ".agents", "skills") : null;
+        if (workspaceSkills == null || !SamePath(workspaceSkills, _userRoot))
+        {
+            Scan(_userRoot, _userRoot, warnings);
         }
         Scan(_globalRoot, _globalRoot, warnings);
         if (session.WorkspaceRoot is { } workspace)
@@ -217,6 +224,11 @@ public class SkillCatalog
         return warnings;
     }
 
+    private static bool SamePath(string a, string b)
+    {
+        return Path.TrimEndingDirectorySeparator(Path.GetFullPath(a)).Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(b)), ToolContext.PathComparison);
+    }
+
     private void Scan(string root, string trustedRoot, List<string> warnings)
     {
         if (!Directory.Exists(root))
@@ -235,6 +247,7 @@ public class SkillCatalog
             return;
         }
 
+        var seen = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (string folder in folders.Order(StringComparer.Ordinal))
         {
             string file = Path.Combine(folder, FileName);
@@ -249,10 +262,15 @@ public class SkillCatalog
             }
             if (ReadSkill(folder, file, trustedRoot, warnings) is { } skill)
             {
-                if (trustedRoot != _globalRoot && _skills.TryGetValue(skill.Name, out var hidden))
+                if (seen.TryGetValue(skill.Name, out string? first))
                 {
-                    warnings.Add($"The workspace skill {skill.Name} ({file}) replaces the {(hidden.IsBuiltIn ? "built-in" : hidden.Root == _globalRoot ? "global" : "workspace")} skill of the same name.");
+                    warnings.Add($"Two skills in {root} have the name {skill.Name}: {first} and {folder}. solv uses the one in {folder}.");
                 }
+                else if (trustedRoot != _globalRoot && trustedRoot != _userRoot && _skills.TryGetValue(skill.Name, out var hidden))
+                {
+                    warnings.Add($"The workspace skill {skill.Name} ({file}) replaces the {(hidden.IsBuiltIn ? "built-in" : hidden.Root == _globalRoot ? "global" : hidden.Root == _userRoot ? "user" : "workspace")} skill of the same name.");
+                }
+                seen[skill.Name] = folder;
                 _skills[skill.Name] = skill;
             }
         }

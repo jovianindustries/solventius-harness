@@ -11,14 +11,15 @@ public static class Secrets
 
     public static void Add(string? value)
     {
-        if (value is null || value.Trim().Length < MinLength)
+        string? trimmed = value?.Trim();
+        if (string.IsNullOrEmpty(trimmed) || trimmed.Length < MinLength)
         {
             return;
         }
 
         lock (_lock)
         {
-            _values.Add(value);
+            _values.Add(trimmed);
         }
     }
 

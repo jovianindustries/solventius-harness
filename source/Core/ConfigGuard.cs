@@ -40,9 +40,16 @@ public sealed class ConfigGuard
         var current = Files().Select(f => (f, Read(f))).ToList();
         lock (_known)
         {
-            foreach (var (file, text) in current)
+            foreach (var (file, result) in current)
             {
-                _known[file] = text;
+                if (result.Ok)
+                {
+                    _known[file] = result.Text;
+                }
+                else
+                {
+                    _known.Remove(file);
+                }
             }
         }
     }
@@ -50,10 +57,17 @@ public sealed class ConfigGuard
     public void Accept(string path)
     {
         string full = Path.GetFullPath(path);
-        string? text = Read(full);
+        var result = Read(full);
         lock (_known)
         {
-            _known[full] = text;
+            if (result.Ok)
+            {
+                _known[full] = result.Text;
+            }
+            else
+            {
+                _known.Remove(full);
+            }
         }
     }
 
@@ -62,14 +76,18 @@ public sealed class ConfigGuard
         var changed = new List<string>();
         foreach (string file in Files())
         {
-            string? text = Read(file);
+            var result = Read(file);
+            if (!result.Ok)
+            {
+                continue;
+            }
             lock (_known)
             {
                 if (!_known.TryGetValue(file, out var known))
                 {
-                    _known[file] = text;
+                    _known[file] = result.Text;
                 }
-                else if (!Same(file, known, text))
+                else if (!Same(file, known, result.Text))
                 {
                     changed.Add(file);
                 }
@@ -135,6 +153,10 @@ public sealed class ConfigGuard
             }
             else
             {
+                if (Path.GetDirectoryName(file) is { Length: > 0 } dir)
+                {
+                    Directory.CreateDirectory(dir);
+                }
                 File.WriteAllText(file, known);
             }
             return null;
@@ -175,15 +197,15 @@ public sealed class ConfigGuard
         }
     }
 
-    private static string? Read(string path)
+    private static (bool Ok, string? Text) Read(string path)
     {
         try
         {
-            return File.Exists(path) ? File.ReadAllText(path) : null;
+            return (true, File.Exists(path) ? File.ReadAllText(path) : null);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            return null;
+            return (false, null);
         }
     }
 }

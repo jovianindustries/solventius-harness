@@ -266,4 +266,73 @@ public class ClassifierTests
         Assert.Contains("model 'nope' not found", classifier.TakeWarning());
         Assert.Null(classifier.TakeWarning());
     }
+
+    [Fact]
+    public void Uppercase_unclosed_think_tag_still_asks()
+    {
+        var verdict = Classifier.Parse("<THINK>ALLOW looks fine");
+
+        Assert.False(verdict.Allow);
+        Assert.Equal("classifier reply was only thinking", verdict.Reason);
+    }
+
+    [Fact]
+    public void Clean_request_handles_many_unmatched_fences_quickly()
+    {
+        string input = string.Concat(Enumerable.Repeat("a:\n```\nline\n", 400));
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+
+        string cleaned = Classifier.CleanRequest(input);
+
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(1), $"Took {sw.Elapsed.TotalMilliseconds} ms");
+        Assert.NotEmpty(cleaned);
+    }
+
+    [Fact]
+    public async Task Shell_checks_skip_early_calls_when_untrusted_input_is_set()
+    {
+        int calls = 0;
+        using var server = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        server.Start();
+        int port = ((System.Net.IPEndPoint)server.LocalEndpoint).Port;
+        var ct = TestContext.Current.CancellationToken;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                while (true)
+                {
+                    using var client = await server.AcceptTcpClientAsync(ct);
+                    Interlocked.Increment(ref calls);
+                }
+            }
+            catch
+            {
+            }
+        }, CancellationToken.None);
+
+        var settings = new HarnessSettings
+        {
+            UserSettings = new UserSettings
+            {
+                ClassifierModel = "small",
+                UserModels = [new ModelConfig { Id = "small", Endpoint = $"http://127.0.0.1:{port}/" }]
+            }
+        };
+        var session = new SessionData();
+        session.MarkUntrusted("web_fetch");
+        var classifier = new Classifier(new Backend.ModelCatalog(settings), settings.UserSettings, new SessionUsage(), new Logger.Logger());
+        var checks = new ShellChecks(classifier, session, new FakeUi(), new Logger.Logger(), new TurnMeter());
+        var context = new Tools.ToolContext(settings, session, new HttpClient());
+        List<ToolCall> toolCalls =
+        [
+            new ToolCall { Id = "1", Function = new FunctionCall { Name = "run_shell", Arguments = "{\"command\":\"echo a > a.txt\"}" } },
+            new ToolCall { Id = "2", Function = new FunctionCall { Name = "run_shell", Arguments = "{\"command\":\"echo b > b.txt\"}" } }
+        ];
+
+        checks.StartEarly(toolCalls, "run_shell", context, new ShellCheckTarget(null, new Backend.GenericBackend(), "big", "do it"), TestContext.Current.CancellationToken);
+        await Task.Delay(150, TestContext.Current.CancellationToken);
+
+        Assert.Equal(0, Volatile.Read(ref calls));
+    }
 }

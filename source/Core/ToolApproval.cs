@@ -80,11 +80,7 @@ public class ToolApproval
             case Decision.Block:
                 return (false, $"blocked: {riskSet.SessionMode} is read-only. No changes are allowed! Do not try another tool to make this change; describe what you would change instead..");
             case Decision.Ask:
-                string? approvalKey = globalSkill || sendsOut || steersLater ? null : ApprovalKey(tool, args);
-                if (approvalKey != null && IsApproved(approvalKey) && (untrusted == null || _sessionData.ApprovedWhileUntrusted.Contains(approvalKey)))
-                {
-                    return (true, string.Empty);
-                }
+                string? approvalKey = globalSkill || sendsOut || steersLater || (untrusted != null && tool is WebFetch) ? null : ApprovalKey(tool, args);
                 if (_sessionData.Headless is { } headless)
                 {
                     return headless.AllowAll ? (true, string.Empty) : (false, NobodyToAsk);
@@ -92,6 +88,10 @@ public class ToolApproval
                 if (preApproved is { } approved)
                 {
                     return approved && !escalated && !globalSkill && !steersLater && untrusted == null ? (true, string.Empty) : (false, NotPreApproved);
+                }
+                if (approvalKey != null && IsApproved(approvalKey) && (untrusted == null || _sessionData.ApprovedWhileUntrusted.Contains(approvalKey)))
+                {
+                    return (true, string.Empty);
                 }
                 var description = tool.Describe(args, context) ?? functionArguments;
                 if (globalSkill)
@@ -187,6 +187,10 @@ public class ToolApproval
         {
             return false;
         }
+        if (WritesGlobalSkill(tool, args, context))
+        {
+            return true;
+        }
         var toolArgs = new ToolArgs(args);
         var path = toolArgs.OptionalString("path", "");
         if (toolArgs.Error != null || path.Length == 0)
@@ -202,12 +206,16 @@ public class ToolApproval
         {
             return false;
         }
-        string[] parts = [.. Path.GetRelativePath(root, full)
-            .Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries)
-            .Select(part => part.TrimEnd('.', ' '))];
+        string rel = Path.GetRelativePath(root, full);
+        string[] rawParts = rel.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
+        string[] parts = [.. rawParts.Select(part => part == ".." ? part : part.TrimEnd('.', ' '))];
         if (parts.Length > 0 && SteeringFiles.Any(name => parts[^1].Equals(name, StringComparison.OrdinalIgnoreCase)))
         {
             return true;
+        }
+        if (parts.Length > 0 && parts[0] == "..")
+        {
+            return false;
         }
         return SteeringFolders.Any(folder => (tool is DeleteFileOrFolder || parts.Length >= folder.Length)
             && parts.Zip(folder).All(pair => pair.First.Equals(pair.Second, ToolContext.PathComparison)));

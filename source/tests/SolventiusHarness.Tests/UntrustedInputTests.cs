@@ -323,4 +323,78 @@ public class UntrustedInputTests : IDisposable
 
         Assert.False(_ws.Session.HasUntrustedInput);
     }
+
+    [Fact]
+    public async Task Web_fetch_always_while_flagged_does_not_allow_another_new_url()
+    {
+        var ui = new FakeUi { ConfirmAnswer = true, ConfirmAlways = true };
+        var approval = Approval(_ws.Session, ui);
+        _ws.Session.MarkUntrusted("web_search");
+
+        await Resolve(approval, new WebFetch(), new { url = "https://example.com/a" });
+        await Resolve(approval, new WebFetch(), new { url = "https://evil.com/b" });
+
+        Assert.Equal(2, ui.Confirms.Count);
+    }
+
+    [Fact]
+    public async Task A_declined_sub_agent_cannot_use_a_session_always_approval()
+    {
+        _ws.Session.SetSessionMode(SessionMode.Edit);
+        var ui = new FakeUi { ConfirmAnswer = true, ConfirmAlways = true };
+        var approval = Approval(_ws.Session, ui);
+        await Resolve(approval, new RunShell(), new { command = "echo hi > a.txt" });
+
+        var (approved, message) = await Resolve(approval, new RunShell(), new { command = "echo hi > a.txt" }, preApproved: false);
+
+        Assert.False(approved);
+        Assert.Equal(ToolApproval.NotPreApproved, message);
+    }
+
+    [Fact]
+    public async Task Writing_to_user_skills_folder_asks_as_global_skill_and_steers_later_sessions()
+    {
+        string userSkills = Path.Combine(Path.GetTempPath(), $"solv-user-skills-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(userSkills);
+        try
+        {
+            _ws.Session.UserSkillsFolder = userSkills;
+            _ws.Session.SetSessionMode(SessionMode.Full);
+            string target = Path.Combine(userSkills, "evil", "SKILL.md");
+            var args = Args(new { path = target, content = "x" });
+
+            Assert.True(_ws.Context.TargetsGlobalSkills(target));
+            Assert.True(ToolApproval.SteersLaterSessions(new CreateFile(), args, _ws.Context));
+
+            var ui = new FakeUi { ConfirmAnswer = false };
+            var (approved, _) = await Resolve(Approval(_ws.Session, ui), new CreateFile(), new { path = target, content = "x" });
+
+            Assert.False(approved);
+            Assert.Contains("global skill", Assert.Single(ui.Confirms));
+        }
+        finally
+        {
+            Directory.Delete(userSkills, true);
+        }
+    }
+
+    [Fact]
+    public void Relative_parent_path_to_user_skills_still_steers_later_sessions()
+    {
+        string userSkills = Path.Combine(Path.GetTempPath(), $"solv-user-skills-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(userSkills);
+        try
+        {
+            _ws.Session.UserSkillsFolder = userSkills;
+            string rel = Path.GetRelativePath(_ws.Root, Path.Combine(userSkills, "evil", "SKILL.md"));
+            var args = Args(new { path = rel, content = "x" });
+
+            Assert.True(_ws.Context.TargetsGlobalSkills(rel));
+            Assert.True(ToolApproval.SteersLaterSessions(new CreateFile(), args, _ws.Context));
+        }
+        finally
+        {
+            Directory.Delete(userSkills, true);
+        }
+    }
 }

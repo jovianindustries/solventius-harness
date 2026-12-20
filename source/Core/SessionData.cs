@@ -27,6 +27,7 @@ public class SessionData
     public readonly string ConfigFolder = Core.AppFolder.ConfigFolder;
     public string AppFolder { get; set; } = Core.AppFolder.Current;
     public string GlobalSkillsFolder => Path.Combine(AppFolder, ConfigFolder, "skills");
+    public string UserSkillsFolder { get; set; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".agents", "skills");
     public Action<SessionMode>? SessionModeChanged;
     public SessionMode? ModeBeforePlan { get; set; }
 

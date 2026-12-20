@@ -249,4 +249,38 @@ public class ConfigGuardTests : IDisposable
         Assert.Equal("", File.ReadAllText(BlockFile));
         Assert.Single(_ws.Session.ConfigGuard.Changed());
     }
+
+    [Fact]
+    public async Task An_unreadable_file_during_snapshot_is_not_deleted_when_it_becomes_readable()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "FileShare.None exclusive lock is enforced on Windows");
+        WriteFile(BlockFile, "secret/");
+        var ui = new FakeUi { ConfirmAnswer = false };
+        using (new FileStream(BlockFile, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            await _ws.Session.ConfigGuard.CheckAsync(ui, TestContext.Current.CancellationToken);
+        }
+        _ws.Session.MarkUntrusted("web_fetch");
+
+        await _ws.Session.ConfigGuard.CheckAsync(ui, TestContext.Current.CancellationToken);
+
+        Assert.Empty(ui.Confirms);
+        Assert.True(File.Exists(BlockFile));
+        Assert.Equal("secret/", File.ReadAllText(BlockFile));
+    }
+
+    [Fact]
+    public async Task Restoring_a_file_recreates_a_deleted_solv_folder()
+    {
+        WriteFile(BlockFile, "secret/");
+        var ui = new FakeUi { ConfirmAnswer = false };
+        await _ws.Session.ConfigGuard.CheckAsync(ui, TestContext.Current.CancellationToken);
+        _ws.Session.MarkUntrusted("web_fetch");
+
+        Directory.Delete(Path.GetDirectoryName(BlockFile)!, true);
+        var note = await _ws.Session.ConfigGuard.CheckAsync(ui, TestContext.Current.CancellationToken);
+
+        Assert.Contains("put back", note);
+        Assert.Equal("secret/", File.ReadAllText(BlockFile));
+    }
 }
