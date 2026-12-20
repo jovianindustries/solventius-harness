@@ -7,6 +7,14 @@ Versions follow [Semantic Versioning](https://semver.org/); before 1.0 any relea
 
 ### Added
 
+- Prompt-injection guard. After a web page, a search result or an MCP result enters the conversation, the footer shows `untrusted input`. From then on, shell commands that are not read-only, `web_fetch` of a new address, MCP tools that can change things, and writes to memory, skills, `AGENTS.md` or `HANDOFF.md` ask first in every mode. An "always" from before does not cover them; a new "always" for the exact command does. Full mode warns instead, and sub-agents are refused these actions. Reading and editing workspace files works as before. If `settings.json`, a `.solv/.ignore` or `.solv/.toolsignore` changes during that time, solv asks whether to keep the change, and "no" puts the earlier version back (Full mode and `--prompt` runs keep it with a warning). `/clear` removes the marker; `--resume` and compaction keep it.
+- solv also reads skills from `~/.agents/skills` in your user folder, the folder that other coding CLIs and skill installers use. Same name: a workspace skill wins, then `.solv/skills`, then `~/.agents/skills`, then a built-in skill.
+- solv warns at start when two skills in one skills folder have the same name, and names the one it uses.
+
+## [0.21.4] - 2026-12-17
+
+### Added
+
 - `/tools` turns tools off or on for the workspace, for example `/tools off run_shell web_fetch`. It works for built-in and MCP tools (`server__tool`). The list is saved in `.solv/.toolsignore` and loads at start and on `/clear`; the start screen shows what is off. The model never sees a tool that is off and cannot turn it on again. `/tools` alone lists the tools. In the web UI: ☰ → Tools on or off.
 
 ### Changed
@@ -749,3 +757,4 @@ First public demo build.
 [0.21.1]: https://github.com/jovianindustries/solventius-harness/releases/tag/v0.21.1
 [0.21.2]: https://github.com/jovianindustries/solventius-harness/releases/tag/v0.21.2
 [0.21.3]: https://github.com/jovianindustries/solventius-harness/releases/tag/v0.21.3
+[0.21.4]: https://github.com/jovianindustries/solventius-harness/releases/tag/v0.21.4

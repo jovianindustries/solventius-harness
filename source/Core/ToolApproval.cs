@@ -32,6 +32,16 @@ public class ToolApproval
         {
             riskDecision = Decision.Ask;
         }
+        string? untrusted = _sessionData.UntrustedSource is { } source && IsSink(tool, args, context) ? source : null;
+        if (untrusted != null && riskSet.SessionMode == SessionMode.Full)
+        {
+            _ui.ShowWarning($"Untrusted content from {untrusted} is in the context, and {tool.Name} runs without asking (Full mode). /clear removes it.");
+            untrusted = null;
+        }
+        if (riskDecision == Decision.Allow && untrusted != null)
+        {
+            riskDecision = Decision.Ask;
+        }
         string? classifierReason = null;
         if (riskDecision == Decision.Allow && tool is RunShell && riskSet.SessionMode == SessionMode.Auto && !RunShell.IsReadOnlyCommand(args, context))
         {
@@ -70,18 +80,18 @@ public class ToolApproval
             case Decision.Block:
                 return (false, $"blocked: {riskSet.SessionMode} is read-only. No changes are allowed! Do not try another tool to make this change; describe what you would change instead..");
             case Decision.Ask:
-                string? approvalKey = globalSkill || sendsOut || steersLater ? null : ApprovalKey(tool, args);
-                if (approvalKey != null && IsApproved(approvalKey))
-                {
-                    return (true, string.Empty);
-                }
+                string? approvalKey = globalSkill || sendsOut || steersLater || (untrusted != null && tool is WebFetch) ? null : ApprovalKey(tool, args);
                 if (_sessionData.Headless is { } headless)
                 {
                     return headless.AllowAll ? (true, string.Empty) : (false, NobodyToAsk);
                 }
                 if (preApproved is { } approved)
                 {
-                    return approved && !escalated && !globalSkill && !steersLater ? (true, string.Empty) : (false, NotPreApproved);
+                    return approved && !escalated && !globalSkill && !steersLater && untrusted == null ? (true, string.Empty) : (false, NotPreApproved);
+                }
+                if (approvalKey != null && IsApproved(approvalKey) && (untrusted == null || _sessionData.ApprovedWhileUntrusted.Contains(approvalKey)))
+                {
+                    return (true, string.Empty);
                 }
                 var description = tool.Describe(args, context) ?? functionArguments;
                 if (globalSkill)
@@ -100,6 +110,10 @@ public class ToolApproval
                 {
                     description = $"{description}\nmentions a path blocked by .solv/.ignore: {blockedMention}";
                 }
+                if (untrusted != null)
+                {
+                    description = $"{description}\nuntrusted content from {untrusted} is in the context and may have asked for this (/clear removes it)";
+                }
                 if (!string.IsNullOrEmpty(classifierReason))
                 {
                     description = $"{description}\nclassifier: {classifierReason}";
@@ -116,6 +130,10 @@ public class ToolApproval
                 if (answer == ConfirmAnswer.Always && approvalKey != null)
                 {
                     _sessionData.Approvals.Add(approvalKey);
+                    if (untrusted != null)
+                    {
+                        _sessionData.ApprovedWhileUntrusted.Add(approvalKey);
+                    }
                 }
                 return (true, string.Empty);
             case Decision.Allow:
@@ -169,6 +187,10 @@ public class ToolApproval
         {
             return false;
         }
+        if (WritesGlobalSkill(tool, args, context))
+        {
+            return true;
+        }
         var toolArgs = new ToolArgs(args);
         var path = toolArgs.OptionalString("path", "");
         if (toolArgs.Error != null || path.Length == 0)
@@ -184,15 +206,30 @@ public class ToolApproval
         {
             return false;
         }
-        string[] parts = [.. Path.GetRelativePath(root, full)
-            .Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries)
-            .Select(part => part.TrimEnd('.', ' '))];
+        string rel = Path.GetRelativePath(root, full);
+        string[] rawParts = rel.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
+        string[] parts = [.. rawParts.Select(part => part == ".." ? part : part.TrimEnd('.', ' '))];
         if (parts.Length > 0 && SteeringFiles.Any(name => parts[^1].Equals(name, StringComparison.OrdinalIgnoreCase)))
         {
             return true;
         }
+        if (parts.Length > 0 && parts[0] == "..")
+        {
+            return false;
+        }
         return SteeringFolders.Any(folder => (tool is DeleteFileOrFolder || parts.Length >= folder.Length)
             && parts.Zip(folder).All(pair => pair.First.Equals(pair.Second, ToolContext.PathComparison)));
+    }
+
+    public static bool IsSink(ITool tool, Dictionary<string, JsonElement> args, ToolContext context)
+    {
+        return tool switch
+        {
+            RunShell => !RunShell.IsReadOnlyCommand(args, context),
+            WebFetch => new ToolArgs(args).OptionalString("url", "") is not { Length: > 0 } url || !context.SessionData.KnownUrls.Contains(url),
+            Mcp.McpTool => tool.Risk != Risk.ReadOnly,
+            _ => SteersLaterSessions(tool, args, context)
+        };
     }
 
     private static string GlobalSkillPreview(Dictionary<string, JsonElement> args)

@@ -43,17 +43,31 @@ public static class Credentials
             }
 
             var tempPath = $"{path}.{Guid.NewGuid():N}.tmp";
-            using (var stream = OwnerOnly.Create(tempPath))
-            using (var writer = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
+            try
             {
-                writer.WriteStartObject();
-                foreach (var (id, value) in all)
+                using (var stream = OwnerOnly.Create(tempPath))
+                using (var writer = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
                 {
-                    writer.WriteString(id, value);
+                    writer.WriteStartObject();
+                    foreach (var (id, value) in all)
+                    {
+                        writer.WriteString(id, value);
+                    }
+                    writer.WriteEndObject();
                 }
-                writer.WriteEndObject();
+                File.Move(tempPath, path, true);
             }
-            File.Move(tempPath, path, true);
+            catch
+            {
+                try
+                {
+                    File.Delete(tempPath);
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                }
+                throw;
+            }
             OwnerOnly.Restrict(path);
             Hide(path);
         }

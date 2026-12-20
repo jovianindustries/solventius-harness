@@ -19,6 +19,7 @@ public sealed class TestWorkspace : IDisposable
         Session.WorkspaceRoot = Root;
         AppFolder = Root + "-app";
         Session.AppFolder = AppFolder;
+        Session.UserSkillsFolder = Path.Combine(Root + "-home", ".agents", "skills");
         Context = new ToolContext(new HarnessSettings(), Session, new HttpClient());
     }
 
@@ -73,7 +74,7 @@ public sealed class TestWorkspace : IDisposable
 
     public void Dispose()
     {
-        foreach (var dir in _outside.Append(Root).Append(AppFolder))
+        foreach (var dir in _outside.Append(Root).Append(AppFolder).Append(Root + "-home"))
         {
             try
             {

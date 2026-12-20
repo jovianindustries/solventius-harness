@@ -326,7 +326,7 @@ public class CommandHandler
         var skills = _sessionData.Skills;
         if (skills.All.Count == 0)
         {
-            return $"No skills found. Add a folder with a {SkillCatalog.FileName} file to {_sessionData.GlobalSkillsFolder} or to .agents/skills in the workspace.";
+            return $"No skills found. Add a folder with a {SkillCatalog.FileName} file to {_sessionData.GlobalSkillsFolder}, {_sessionData.UserSkillsFolder} or .agents/skills in the workspace.";
         }
         var all = skills.All.OrderBy(s => s.IsBuiltIn).ToList();
         int width = all.Max(s => s.Name.Length) + 2;
@@ -349,7 +349,7 @@ public class CommandHandler
         }
         if (!all.Any(s => !s.IsBuiltIn))
         {
-            notes.Add($"Add your own: a folder with a {SkillCatalog.FileName} file in {_sessionData.GlobalSkillsFolder} or in .agents/skills in the workspace.");
+            notes.Add($"Add your own: a folder with a {SkillCatalog.FileName} file in {_sessionData.GlobalSkillsFolder}, {_sessionData.UserSkillsFolder} or .agents/skills in the workspace.");
         }
         string list = string.Join("\n", [$"Skills ({all.Count}), * = loaded:", .. groups, .. notes]);
         var blocks = new List<UI.ReportBlock> { new UI.ReportNote($"Skills ({all.Count}). /<skill-name> loads one.") };
@@ -899,6 +899,7 @@ public class CommandHandler
         if (chosen.Count > 0)
         {
             string? saveProblem = disabled.Set(root, chosen, action == "off");
+            _sessionData.ConfigGuard.Accept(DisabledTools.PathIn(root));
             lines.Add($"{(action == "off" ? "Turned off" : "Turned on")} for this workspace: {string.Join(", ", chosen)}.");
             lines.Add(saveProblem ?? $"Saved in {DisabledTools.PathIn(root)}");
         }

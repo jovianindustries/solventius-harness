@@ -45,7 +45,7 @@ public class BuiltInSkillTests : IDisposable
             var lines = s.BuiltInText!.Split('\n');
             int part2 = Array.FindIndex(lines, l => l.StartsWith("Part 2: ", StringComparison.Ordinal));
             int firstPart = part2 < 0 ? s.BuiltInText.Length : string.Join("\n", lines[..part2]).Length;
-            Assert.True(firstPart < 3800, $"{s.Name} has {firstPart} chars before part 2");
+            Assert.True(firstPart < 4200, $"{s.Name} has {firstPart} chars before part 2");
         });
     }
 

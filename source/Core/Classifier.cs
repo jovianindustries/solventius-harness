@@ -18,7 +18,6 @@ public class Classifier
     public const int MaxCommandLength = 4000;
     private const int MaxTitleRequestLength = 2000;
     private const int MaxTitleReplyLength = 1000;
-    private static readonly Regex FileBlock = new(@"^[^\n]+:\n(`{3,}|~{3,})[^\n]*\n.*?\n\1[ \t]*$", RegexOptions.Multiline | RegexOptions.Singleline);
     private static readonly Regex AskWord = new(@"\bASK\b");
     private const int MaxReplyTokens = 2048;
 
@@ -244,8 +243,54 @@ public class Classifier
             return "";
         }
         request = ContextHandler.WithoutTurnSummary(request);
-        request = FileBlock.Replace(request, "[attached file, not shown]");
+        request = StripFileBlocks(request);
         return request.Trim();
+    }
+
+    private static string StripFileBlocks(string text)
+    {
+        string[] lines = text.ReplaceLineEndings("\n").Split('\n');
+        var result = new List<string>(lines.Length);
+        int i = 0;
+        while (i < lines.Length)
+        {
+            if (i + 2 < lines.Length && lines[i].Length > 1 && lines[i].EndsWith(':') && FenceOf(lines[i + 1]) is { } fence)
+            {
+                int close = -1;
+                for (int j = i + 2; j < lines.Length; j++)
+                {
+                    if (lines[j].TrimEnd(' ', '\t') == fence)
+                    {
+                        close = j;
+                        break;
+                    }
+                }
+                if (close >= 0)
+                {
+                    result.Add("[attached file, not shown]");
+                    i = close + 1;
+                    continue;
+                }
+            }
+            result.Add(lines[i]);
+            i++;
+        }
+        return string.Join('\n', result);
+    }
+
+    private static string? FenceOf(string line)
+    {
+        if (line.Length < 3 || (line[0] != '`' && line[0] != '~'))
+        {
+            return null;
+        }
+        char mark = line[0];
+        int count = 0;
+        while (count < line.Length && line[count] == mark)
+        {
+            count++;
+        }
+        return count >= 3 ? line[..count] : null;
     }
 
     private static string Untag(string text, string tag)
@@ -268,7 +313,7 @@ public class Classifier
         {
             reply = reply[(thinkEnd + "</think>".Length)..];
         }
-        else if (reply.Contains("<think>", StringComparison.Ordinal))
+        else if (reply.Contains("<think>", StringComparison.OrdinalIgnoreCase))
         {
             return new ShellVerdict(false, "classifier reply was only thinking");
         }

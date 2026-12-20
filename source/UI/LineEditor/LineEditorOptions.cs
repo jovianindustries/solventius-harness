@@ -11,5 +11,6 @@ public class LineEditorOptions
     public Func<string?> Backend { get; set; } = () => null;
     public Func<string?> Thinking { get; set; } = () => null;
     public Func<string?> Workspace { get; set; } = () => null;
+    public Func<bool> Untrusted { get; set; } = () => false;
     public Action? CycleMode { get; set; }
 }

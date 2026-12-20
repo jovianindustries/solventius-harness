@@ -19,6 +19,7 @@ public sealed class ShellChecks(Classifier classifier, SessionData sessionData, 
     {
         _early.Clear();
         if (shellName == null || context == null || !classifier.Enabled
+            || sessionData.HasUntrustedInput
             || sessionData.GetCurrentSessionRiskSet?.SessionMode != SessionMode.Auto
             || classifier.SecondModel(target.Model) == null)
         {

@@ -7,7 +7,9 @@ namespace SolventiusHarness;
 
 public static class SettingsFile
 {
-    public static readonly string DefaultPath = Path.Combine(AppFolder.Current, AppFolder.ConfigFolder, "settings.json");
+    public static readonly string DefaultPath = Path.Combine(AppFolder.Current, AppFolder.ConfigFolder, ConfigGuard.SettingsFileName);
+
+    public static event Action<string>? Saved;
 
     public static async Task<(HarnessSettings? Settings, bool Created, Error Error)> LoadOrCreateAsync(string path)
     {
@@ -144,6 +146,7 @@ public static class SettingsFile
                 throw;
             }
             Remember(path, ours);
+            Saved?.Invoke(path);
         }
         finally
         {

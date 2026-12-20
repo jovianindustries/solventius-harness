@@ -72,4 +72,13 @@ public class SecretsTests
 
         Assert.Equal("nothing to see", Secrets.Hide("nothing to see"));
     }
+
+    [Fact]
+    public void Added_value_is_trimmed_before_hiding()
+    {
+        string key = NewKey();
+        Secrets.Add($"  {key}\n");
+
+        Assert.Equal("x [hidden] y", Secrets.Hide($"x {key} y"));
+    }
 }

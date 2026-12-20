@@ -37,12 +37,24 @@ public sealed class ToolRunner(ILogger log)
                 return message;
             }
             long start = Stopwatch.GetTimestamp();
+            bool untrusted = UntrustedInput.IsSource(tool);
             try
             {
-                return await tool.RunTool(args, context, ct);
+                string result = await tool.RunTool(args, context, ct);
+                context.SessionData.KnownUrls.AddFrom(result);
+                if (untrusted)
+                {
+                    context.SessionData.MarkUntrusted(tool.Name);
+                    result = UntrustedInput.Wrap(tool.Name, result);
+                }
+                return !context.SubAgent && await context.SessionData.ConfigGuard.CheckAsync(context.Ui, ct) is { } note ? $"{result}\n\n{note}" : result;
             }
             finally
             {
+                if (untrusted)
+                {
+                    context.SessionData.MarkUntrusted(tool.Name);
+                }
                 meter?.AddTool(tool.Name, Stopwatch.GetElapsedTime(start));
             }
         }

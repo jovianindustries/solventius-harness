@@ -115,6 +115,16 @@ public class ContextHandler
         return cut;
     }
 
+    private int TurnTaskIndex()
+    {
+        var messages = _chatRequest.Messages!;
+        if (TurnStart?.Invoke() is int start && start >= 1 && start < messages.Count && messages[start].Role == Role.User)
+        {
+            return start;
+        }
+        return messages.FindLastIndex(m => m.Role == Role.User);
+    }
+
     public int FindTurnCutIndex()
     {
         var messages = _chatRequest.Messages;
@@ -122,7 +132,7 @@ public class ContextHandler
         {
             return -1;
         }
-        int task = messages.FindLastIndex(m => m.Role == Role.User);
+        int task = TurnTaskIndex();
         if (task < 1)
         {
             return -1;
@@ -222,7 +232,7 @@ public class ContextHandler
         StubOldToolResults();
         int afterStubs = EstimateTokens(messages);
 
-        bool stillOver = usedContext + EstimateNewTokens() - (before - afterStubs) > trigger;
+        bool stillOver = used - (before - afterStubs) > trigger;
         if (reason == CompactReason.Auto && !stillOver)
         {
             return StubOutcome(before, afterStubs, used, "stubs", clock);
@@ -244,7 +254,7 @@ public class ContextHandler
         {
             return StubOutcome(before, afterStubs, used, "stubs", clock);
         }
-        return await SummarizeAsync(focus, cutIndex, inTurn, before, used, clock, ct);
+        return await SummarizeAsync(focus, cutIndex, inTurn, before, afterStubs < before, used, clock, ct);
     }
 
     private (int Index, bool InTurn) FindCut()
@@ -255,7 +265,7 @@ public class ContextHandler
 
     private int TaskIndex(bool inTurn)
     {
-        return inTurn ? _chatRequest.Messages!.FindLastIndex(m => m.Role == Role.User) : 0;
+        return inTurn ? TurnTaskIndex() : 0;
     }
 
     private CompactOutcome StubOutcome(int before, int after, int used, string pass, Stopwatch clock)
@@ -268,7 +278,7 @@ public class ContextHandler
         return new CompactOutcome(Changed: changed, Summarized: false);
     }
 
-    private async Task<CompactOutcome> SummarizeAsync(string? focus, int cutIndex, bool inTurn, int before, int used, Stopwatch clock, CancellationToken ct)
+    private async Task<CompactOutcome> SummarizeAsync(string? focus, int cutIndex, bool inTurn, int before, bool stubbed, int used, Stopwatch clock, CancellationToken ct)
     {
         var messages = _chatRequest.Messages!;
         int budget = Budget();
@@ -279,7 +289,7 @@ public class ContextHandler
         string startRole = inTurn ? Role.Assistant : Role.User;
         if (!KeptPartFits(cutIndex, inTurn))
         {
-            return new CompactOutcome(Changed: false, Summarized: false, "Conversation too long - use /reset");
+            return new CompactOutcome(Changed: stubbed, Summarized: false, "Conversation too long - use /reset");
         }
 
         Message? system = messages.Count > 0 && messages[0].Role == Role.System ? messages[0] : null;
@@ -323,7 +333,7 @@ public class ContextHandler
                 }
                 if (result.Status == null || (!result.ContextExceeded && result.Status != 413))
                 {
-                    return new CompactOutcome(Changed: false, Summarized: false, result.Error ?? "The summary was empty.", result.Exception);
+                    return new CompactOutcome(Changed: stubbed, Summarized: false, result.Error ?? "The summary was empty.", result.Exception);
                 }
                 dropped += chunk.Count(m => m.Role == startRole);
             }
@@ -335,7 +345,7 @@ public class ContextHandler
 
         if (summary.Length == 0 && dropped == 0)
         {
-            return new CompactOutcome(Changed: false, Summarized: false, "The summary was empty.");
+            return new CompactOutcome(Changed: stubbed, Summarized: false, "The summary was empty.");
         }
 
         var content = new StringBuilder();

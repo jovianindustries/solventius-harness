@@ -61,7 +61,7 @@ public class McpLoopTests : IDisposable
 
         Assert.Equal(["read_file", "unity__read_scene", "unity__make_cube"], ToolNames(0));
         var last = _server.MessagesOf(1)[^1]!;
-        Assert.Equal("ran make_cube", (string?)last["content"]);
+        Assert.Equal("ran make_cube", UntrustedInput.Unwrap((string?)last["content"] ?? ""));
         Assert.Contains(ui.Confirms, c => c.Contains("not limited to the workspace"));
     }
 
@@ -106,7 +106,7 @@ public class McpLoopTests : IDisposable
         Assert.Contains("- unity__tool7: [MCP server unity] Paint the terrain.", search);
         Assert.Equal(["read_file", "unity__tool3", "tool_search"], ToolNames(1));
         Assert.DoesNotContain("unity__tool3:", _server.Requests[1]["tools"]!.AsArray().Last()!["function"]!["description"]!.GetValue<string>());
-        Assert.Equal("ran tool3", (string?)_server.MessagesOf(2)[^1]!["content"]);
+        Assert.Equal("ran tool3", UntrustedInput.Unwrap((string?)_server.MessagesOf(2)[^1]!["content"] ?? ""));
     }
 
     [Fact]
@@ -214,7 +214,7 @@ public class McpLoopTests : IDisposable
 
         var messages = _server.MessagesOf(1);
         Assert.Equal(["assistant", "tool", "tool", "user"], messages.TakeLast(4).Select(m => (string?)m!["role"]));
-        Assert.Equal("the scene\n[image 1: 1x1 image/png, attached]", (string?)messages[^2]!["content"]);
+        Assert.Equal("the scene\n[image 1: 1x1 image/png, attached]", UntrustedInput.Unwrap((string?)messages[^2]!["content"] ?? ""));
         var parts = messages[^1]!["content"]!.AsArray();
         Assert.Equal(["text", "image_url", "image_url"], parts.Select(p => (string?)p!["type"]));
         Assert.Equal("data:image/png;base64," + Png, (string?)parts[1]!["image_url"]!["url"]);
@@ -230,7 +230,7 @@ public class McpLoopTests : IDisposable
         await Run(new FakeUi("look"), SessionMode.Auto, vision: false);
 
         var messages = _server.MessagesOf(1);
-        Assert.Equal("the scene\n[image omitted: image/png]", (string?)messages[^1]!["content"]);
+        Assert.Equal("the scene\n[image omitted: image/png]", UntrustedInput.Unwrap((string?)messages[^1]!["content"] ?? ""));
         Assert.DoesNotContain(messages, m => m!["content"] is JsonArray);
     }
 
@@ -243,7 +243,7 @@ public class McpLoopTests : IDisposable
 
         var messages = _server.MessagesOf(1);
         Assert.StartsWith("blocked:", (string?)messages[^2]!["content"]);
-        Assert.Equal("ran read_scene", (string?)messages[^1]!["content"]);
+        Assert.Equal("ran read_scene", UntrustedInput.Unwrap((string?)messages[^1]!["content"] ?? ""));
         Assert.Single(_unity.Last.Sent, m => JsonRpc.Text(m["method"]) == "tools/call");
     }
 }

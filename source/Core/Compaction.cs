@@ -15,8 +15,14 @@ public sealed class Compaction(ChatRequest chat, TurnHistory turn, Func<ContextH
         set
         {
             _timings = value;
-            _usageSeen |= value != null;
+            _usageSeen = value != null;
         }
+    }
+
+    public void Reset()
+    {
+        _timings = null;
+        _usageSeen = false;
     }
     public int Used => Timings != null ? (Timings.PromptN ?? 0) + (Timings.CacheN ?? 0) + (Timings.PredictedN ?? 0) : 0;
 
@@ -99,6 +105,7 @@ public sealed class Compaction(ChatRequest chat, TurnHistory turn, Func<ContextH
         if (outcome.Error != null)
         {
             report.Outcome(outcome);
+            Apply(outcome, countBefore);
             return false;
         }
         if (!outcome.Changed)
@@ -115,7 +122,7 @@ public sealed class Compaction(ChatRequest chat, TurnHistory turn, Func<ContextH
         {
             return;
         }
-        Timings = null;
+        _timings = null;
         showEstimate();
     }
 }

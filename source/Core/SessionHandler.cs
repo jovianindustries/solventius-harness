@@ -81,6 +81,7 @@ public class SessionHandler
             Updated = DateTimeOffset.UtcNow,
             Model = _chatRequest.Model ?? activeModel,
             Workspace = _sessionData.WorkspaceRoot,
+            Untrusted = _sessionData.HasUntrustedInput,
             Messages = history.Skip(1).Select(ForSaving).ToList()
         };
         if (store.Save(record) is { } error)
@@ -128,6 +129,15 @@ public class SessionHandler
     {
         _sessionData.UseSession(record.Id, record.Title, record.Created);
         _chatRequest.Messages!.AddRange(record.Messages);
+        foreach (var message in record.Messages)
+        {
+            _sessionData.KnownUrls.AddFrom(message.Content);
+        }
+        _sessionData.ConfigGuard.Snapshot();
+        if (record.Untrusted || UntrustedInput.UsedIn(record.Messages))
+        {
+            _sessionData.MarkUntrusted("the resumed session");
+        }
         _saved = true;
         _titleRequested = record.Title != null;
     }
@@ -184,7 +194,7 @@ public class SessionHandler
             else if (message.Role == Role.Tool)
             {
                 string name = message.ToolCallId != null && toolNames.TryGetValue(message.ToolCallId, out var known) ? known : "tool";
-                _ui.ShowToolResult(name, message.Content ?? "", _userSettings.ShowToolResponse ? ResultView.Capped : ResultView.Summary);
+                _ui.ShowToolResult(name, UntrustedInput.Unwrap(message.Content ?? ""), _userSettings.ShowToolResponse ? ResultView.Capped : ResultView.Summary);
             }
         }
     }
