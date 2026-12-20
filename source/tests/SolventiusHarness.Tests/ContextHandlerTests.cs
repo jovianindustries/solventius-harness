@@ -983,4 +983,87 @@ public class ContextHandlerTests : IDisposable
 
         Assert.Equal(3, _server.Requests.Count);
     }
+
+    [Fact]
+    public async Task In_turn_compaction_after_a_steering_message_still_summarizes_earlier_rounds()
+    {
+        _server.Reply("SUMMARY");
+        var messages = new List<Message> { M(Role.System, "sys"), M(Role.User, "the task") };
+        for (int i = 1; i <= 4; i++)
+        {
+            messages.Add(new Message { Role = Role.Assistant, Content = "", ToolCalls = [new ToolCall { Id = $"c{i}", Function = new FunctionCall { Name = "read_file", Arguments = "{}" } }] });
+            messages.Add(new Message { Role = Role.Tool, ToolCallId = $"c{i}", Content = $"r{i}" + new string('z', 400) });
+        }
+        messages.Add(M(Role.User, "steer"));
+        messages.Add(new Message { Role = Role.Assistant, Content = "", ToolCalls = [new ToolCall { Id = "c5", Function = new FunctionCall { Name = "read_file", Arguments = "{}" } }] });
+        messages.Add(new Message { Role = Role.Tool, ToolCallId = "c5", Content = "r5" });
+        var (handler, request, _) = Create(20000, modelCompactAt: 1000, messages: messages);
+        handler.TurnStart = () => 1;
+        int countBefore = messages.Count;
+
+        var outcome = await handler.CompactAsync(0, null, CompactReason.Command, TestContext.Current.CancellationToken);
+
+        Assert.True(outcome.Changed);
+        Assert.True(outcome.Summarized);
+        Assert.True(outcome.InTurn);
+        Assert.Contains("SUMMARY", request.Messages![1].Content);
+        Assert.True(request.Messages.Count < countBefore);
+    }
+
+    [Fact]
+    public async Task Auto_compaction_falls_back_to_estimate_after_reset_when_usage_was_seen()
+    {
+        _server.Reply("SUMMARY");
+        var messages = Turns(4, 3000);
+        var (handler, request, _) = Create(40000, modelCompactAt: 2000, messages: messages);
+        var turn = TurnOver(request);
+        var compaction = new Compaction(request, turn, () => handler, _ui, new Reporter(_ui, new Logger.Logger()), () => { });
+        compaction.Timings = new Timings { PromptN = 500, CacheN = 0, PredictedN = 0 };
+        compaction.Reset();
+
+        await compaction.AutoAsync(TestContext.Current.CancellationToken);
+
+        Assert.Single(_server.Requests);
+    }
+
+    [Fact]
+    public async Task Auto_compaction_falls_back_to_estimate_when_a_reply_reports_no_usage()
+    {
+        _server.Reply("SUMMARY");
+        var messages = Turns(4, 3000);
+        var (handler, request, _) = Create(40000, modelCompactAt: 2000, messages: messages);
+        var turn = TurnOver(request);
+        var compaction = new Compaction(request, turn, () => handler, _ui, new Reporter(_ui, new Logger.Logger()), () => { });
+        compaction.Timings = new Timings { PromptN = 500, CacheN = 0, PredictedN = 0 };
+        compaction.Timings = null;
+
+        await compaction.AutoAsync(TestContext.Current.CancellationToken);
+
+        Assert.Single(_server.Requests);
+    }
+
+    [Fact]
+    public async Task Failed_summary_reports_changed_when_earlier_stubbing_shrank_history()
+    {
+        _server.Fail(500, "boom");
+        var messages = new List<Message>
+        {
+            M(Role.System, "sys"),
+            M(Role.User, "u1"),
+            new Message { Role = Role.Assistant, Content = "", ToolCalls = [new ToolCall { Id = "c1", Function = new FunctionCall { Name = "read_file", Arguments = "{}" } }] },
+            new Message { Role = Role.Tool, ToolCallId = "c1", Content = new string('z', 2000) },
+            M(Role.Assistant, "a1"),
+            M(Role.User, "u2"),
+            M(Role.Assistant, "a2"),
+            M(Role.User, "u3"),
+            M(Role.Assistant, "a3")
+        };
+        var (handler, _, _) = Create(40000, messages: messages);
+
+        var outcome = await handler.CompactAsync(0, null, CompactReason.Command, TestContext.Current.CancellationToken);
+
+        Assert.NotNull(outcome.Error);
+        Assert.False(outcome.Summarized);
+        Assert.True(outcome.Changed);
+    }
 }

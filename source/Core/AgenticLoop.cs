@@ -189,7 +189,7 @@ public class AgenticLoop
     {
         _systemPrompt.UseHandoff = !resumed;
         _session.NewIfSaved();
-        _compaction.Timings = null;
+        _compaction.Reset();
         _turn.Reset();
         _userRequest = null;
         _sessionData.Approvals.Clear();
@@ -337,6 +337,10 @@ public class AgenticLoop
         {
             return false;
         }
+        if (!loaded)
+        {
+            _compaction.Reset();
+        }
 
         _toolContext = new ToolContext(_settings, _sessionData, _toolHttpClient, _ui) { Catalog = _catalog, SavedOutputs = _savedOutputs, RunSubAgent = (request, token) => _launcher.RunAsync(request, CurrentMainModel(), token) };
         _chatRequest.Model = model.Id;
@@ -385,11 +389,11 @@ public class AgenticLoop
             {
                 if (agentsDone)
                 {
-                    await RunAgentResultTurnAsync(loopToken);
+                    await RunAgentResultTurnAsync(stop.Token);
                 }
                 else if (!string.IsNullOrWhiteSpace(message))
                 {
-                    await HandleMessageAsync(message!, loopToken, fromTool);
+                    await HandleMessageAsync(message!, stop.Token, fromTool);
                 }
             }
             catch (Exception e) when (e is not OperationCanceledException || !stop.IsCancellationRequested)
@@ -1047,6 +1051,7 @@ public class AgenticLoop
                 continue;
             }
             _ui.ShowUserMessage(steering);
+            _sessionData.KnownUrls.AddFrom(steering);
             _chatRequest.Messages!.Add(new Message { Role = Role.User, Content = steering });
             _userRequest = steering;
         }
@@ -1081,8 +1086,14 @@ public class AgenticLoop
         }
 
         Message lastReply = lastResponse.Choices![0].Message!;
+        if (!string.IsNullOrEmpty(lastReply.ReasoningContent) && !_sender.ReasoningShown)
+        {
+            _ui.ShowReasoning(lastReply.ReasoningContent, _userSettings.ShowReasoning);
+        }
         _ui.ShowReply(lastReply.Content ?? "");
         WarnIfCutOff(lastResponse);
+        _compaction.Timings = (lastResponse.Timings ?? Compaction.FromUsage(lastResponse.Usage))!;
+        _ui.ShowStats(_compaction.Timings, _models.ContextSize);
         _chatRequest.Messages.Add(lastReply.ToolCalls is { Count: > 0 } ? lastReply with { ToolCalls = null, ResponseItems = WithoutCalls(lastReply.ResponseItems) } : lastReply);
 
         return true;

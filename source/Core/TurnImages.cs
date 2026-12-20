@@ -30,22 +30,41 @@ public sealed class TurnImages(SessionData sessionData, AppState appState, IUser
             return [];
         }
 
-        PruneOld(imageResult.Images, history);
-        var fitting = FitBudget(imageResult.Images, history);
-        foreach (var image in fitting)
-        {
-            ui.ShowInfo($"image attached: {image.Name} {image.Width}x{image.Height}");
-        }
-        return fitting;
+        return Attach(imageResult.Images, history, "image attached");
     }
 
     public IReadOnlyList<ImagePart> FitToolImages(IReadOnlyList<ImagePart> images, List<Message> history)
     {
-        PruneOld(images, history);
-        var fitting = FitBudget(images, history);
+        return Attach(images, history, "image from the tool");
+    }
+
+    private List<ImagePart> Attach(IReadOnlyList<ImagePart> incoming, List<Message> history, string label)
+    {
+        var eligible = new List<ImagePart>();
+        foreach (var image in incoming)
+        {
+            if (image.Bytes > ImageAttachment.MaxTotalBytes)
+            {
+                ui.ShowError($"image skipped, the request would exceed {ImageAttachment.MaxTotalBytes / (1024 * 1024)} MB of images: {image.Name}");
+                continue;
+            }
+            if (eligible.Count >= ImageAttachment.MaxHistoryImages)
+            {
+                ui.ShowError($"image skipped, only the last {ImageAttachment.MaxHistoryImages} images stay in the conversation: {image.Name}");
+                continue;
+            }
+            eligible.Add(image);
+        }
+        if (eligible.Count == 0)
+        {
+            return [];
+        }
+
+        PruneOld(eligible, history);
+        var fitting = FitBudget(eligible, history);
         foreach (var image in fitting)
         {
-            ui.ShowInfo($"image from the tool: {image.Name} {image.Width}x{image.Height}");
+            ui.ShowInfo($"{label}: {image.Name} {image.Width}x{image.Height}");
         }
         return fitting;
     }

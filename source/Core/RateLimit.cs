@@ -58,7 +58,7 @@ public static class RateLimit
     {
         if (resp.Headers.RetryAfter?.Delta is { } delta)
         {
-            return delta;
+            return delta > TimeSpan.Zero ? delta : TimeSpan.Zero;
         }
         if (resp.Headers.RetryAfter?.Date is { } date)
         {
@@ -67,7 +67,18 @@ public static class RateLimit
         }
 
         Match match = Regex.Match(text, "\"retryDelay\"\\s*:\\s*\"(\\d+(?:\\.\\d+)?)s\"");
-        return match.Success ? TimeSpan.FromSeconds(double.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture)) : null;
+        if (!match.Success)
+        {
+            return null;
+        }
+        if (!double.TryParse(match.Groups[1].Value, CultureInfo.InvariantCulture, out double seconds)
+            || double.IsNaN(seconds)
+            || double.IsInfinity(seconds)
+            || seconds > TimeSpan.MaxValue.TotalSeconds)
+        {
+            return TimeSpan.MaxValue;
+        }
+        return TimeSpan.FromSeconds(seconds);
     }
 
     public static TimeSpan WaitFor(TimeSpan? retryAfter, int attempt)

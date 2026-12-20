@@ -3790,4 +3790,35 @@ public class AgenticLoopTests : IDisposable
         Assert.Contains("SUMMARY", last);
         Assert.DoesNotContain("pasted", last);
     }
+
+    [Fact]
+    public async Task Turn_limit_final_answer_shows_reasoning_and_records_stats()
+    {
+        _ws.Write("a.txt", "x");
+        for (var i = 0; i < Filters.MaxAgenticTurns; i++)
+        {
+            _server.CallTool("read_file", new { path = i % 2 == 0 ? "a.txt" : "./a.txt" });
+        }
+        _server.ReplyRaw("""{"choices":[{"message":{"role":"assistant","content":"final answer","reasoning_content":"final thought"}}],"usage":{"prompt_tokens":200,"completion_tokens":50}}""");
+
+        var ui = await Run(new FakeUi("loop forever"), showReasoning: true, stream: false);
+
+        Assert.Contains(ui.Reasonings, r => r.Text == "final thought");
+        Assert.Equal(Filters.MaxAgenticTurns + 1, ui.StatsTimings.Count);
+        Assert.Equal(200, ui.StatsTimings[^1]!.PromptN);
+        Assert.Equal(50, ui.StatsTimings[^1]!.PredictedN);
+    }
+
+    [Fact]
+    public async Task Steering_message_registers_user_urls_in_known_urls()
+    {
+        _ws.Write("notes.txt", "x");
+        _server.CallTool("read_file", new { path = "notes.txt" }).Reply("done");
+        var ui = new FakeUi("read it");
+        ui.Steering.Enqueue(["check https://docs.example.com/guide"]);
+
+        await Run(ui);
+
+        Assert.True(_ws.Session.KnownUrls.Contains("https://docs.example.com/guide"));
+    }
 }
