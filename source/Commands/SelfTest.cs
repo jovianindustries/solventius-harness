@@ -157,7 +157,16 @@ public static class SelfTest
         }
         finally
         {
-            File.Delete(probe);
+            try
+            {
+                if (File.Exists(probe))
+                {
+                    File.Delete(probe);
+                }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+            }
         }
     }
 
@@ -590,13 +599,30 @@ public static class SelfTest
 
     private static async Task OutsidePathsRefused(Workspace ws)
     {
-        var outside = Path.Combine(Path.GetDirectoryName(ws.Root)!, "outside.txt");
-        foreach (var path in new[] { "../outside.txt", outside.Replace("\\", "\\\\") })
+        var name = $"outside-{Guid.NewGuid():N}.txt";
+        var outside = Path.Combine(Path.GetDirectoryName(ws.Root)!, name);
+        try
         {
-            ExpectStart(await ws.Run(new ReadFile(), $$"""{"path":"{{path}}"}"""), "error: path must be inside the workspace");
-            ExpectStart(await ws.Run(new CreateFile(), $$"""{"path":"{{path}}","content":"x"}"""), "error: path must be inside the workspace");
+            foreach (var path in new[] { $"../{name}", outside.Replace("\\", "\\\\") })
+            {
+                ExpectStart(await ws.Run(new ReadFile(), $$"""{"path":"{{path}}"}"""), "error: path must be inside the workspace");
+                ExpectStart(await ws.Run(new CreateFile(), $$"""{"path":"{{path}}","content":"x"}"""), "error: path must be inside the workspace");
+            }
+            Expect(!File.Exists(outside), "a file was created outside the workspace");
         }
-        Expect(!File.Exists(outside), "a file was created outside the workspace");
+        finally
+        {
+            try
+            {
+                if (File.Exists(outside))
+                {
+                    File.Delete(outside);
+                }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
     }
 
     private static Task ChangelogEmbedded(Workspace ws)
@@ -618,7 +644,6 @@ public static class SelfTest
     private static Task ConfigFolderOwnerOnly(Workspace ws)
     {
         string folder = Path.Combine(ws.Root, "owner-only");
-        File.WriteAllText(Path.Combine(ws.Root, "probe.txt"), "x");
         Expect(OwnerOnly.RestrictFolder(folder) is null, "could not set owner-only rights");
         Expect(OwnerOnly.IsOwnerOnlyFolder(folder), "the folder still grants rights to other users");
         return Task.CompletedTask;
@@ -863,7 +888,13 @@ public static class SelfTest
         }
         finally
         {
-            Console.TreatControlCAsInput = before;
+            try
+            {
+                Console.TreatControlCAsInput = before;
+            }
+            catch (IOException)
+            {
+            }
         }
         return Task.CompletedTask;
     }

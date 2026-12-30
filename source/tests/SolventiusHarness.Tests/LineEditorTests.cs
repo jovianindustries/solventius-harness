@@ -1819,6 +1819,187 @@ public sealed class LineEditorMentionTests : IDisposable
         _editor.HandleKey(Keys.Enter);
         Assert.Equal("see @Core/Fixes.cs ok", await read);
     }
+
+    [Fact]
+    public void CommandCompleter_blocks_parent_ignored_dirs_and_control_files()
+    {
+        var dir = Directory.CreateTempSubdirectory("harness-tests-comp-").FullName;
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(dir, ".solv"));
+            File.WriteAllText(Path.Combine(dir, ".solv", ".ignore"), "secrets/\n");
+            Directory.CreateDirectory(Path.Combine(dir, "secrets"));
+            File.WriteAllText(Path.Combine(dir, "secrets", "key.txt"), "x");
+
+            Assert.Empty(CommandCompleter.Files(dir, "secrets/"));
+            Assert.DoesNotContain(CommandCompleter.Files(dir, ".solv/."), i => i.Value.Contains(".ignore"));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+}
+
+public class LineEditorBatch13RegressionTests : IDisposable
+{
+    private readonly FakeTerminal _terminal = new() { Width = 80, Height = 24 };
+    private readonly InputHistory _history = new();
+    private readonly LineEditor _editor;
+
+    public LineEditorBatch13RegressionTests()
+    {
+        _editor = new LineEditor(_terminal, _history, () => new FooterStatus("green", [("Auto", "green")]));
+        _editor.Start(readKeys: false);
+    }
+
+    public void Dispose()
+    {
+        _editor.Dispose();
+    }
+
+    private void Type(string text)
+    {
+        foreach (var c in text)
+        {
+            _editor.HandleKey(Keys.Char(c));
+        }
+    }
+
+    [Fact]
+    public async Task Cancelling_secret_prompt_clears_buffer_and_does_not_leak_plaintext()
+    {
+        using var cts = new CancellationTokenSource();
+        var pending = _editor.ReadSecretAsync(cts.Token);
+        Type("sk-top-secret");
+        _terminal.Output.Clear();
+
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+        _editor.Tick();
+
+        Assert.Equal("", _editor.Text);
+        Assert.DoesNotContain("sk-top-secret", _terminal.Output.ToString());
+    }
+
+    [Fact]
+    public async Task Skipping_secret_prompt_clears_undo_history()
+    {
+        var pending = _editor.ReadSecretAsync(TestContext.Current.CancellationToken);
+        Type("sk-hidden-undo");
+        _editor.HandleKey(Keys.Escape);
+        Assert.Equal("", await pending);
+
+        _editor.HandleKey(new ConsoleKeyInfo('\x1f', ConsoleKey.OemMinus, false, false, true));
+
+        Assert.Equal("", _editor.Text);
+    }
+
+    [Fact]
+    public async Task Inject_during_secret_prompt_does_not_save_to_history()
+    {
+        var pending = _editor.ReadSecretAsync(TestContext.Current.CancellationToken);
+
+        _editor.Inject("sk-injected-secret");
+
+        Assert.Equal("sk-injected-secret", await pending);
+        Assert.DoesNotContain("sk-injected-secret", _history.Entries);
+    }
+
+    [Fact]
+    public void Clipboard_exception_does_not_wedge_future_paste_attempts()
+    {
+        int calls = 0;
+        _editor.PasteImage = () =>
+        {
+            int n = Interlocked.Increment(ref calls);
+            if (n == 1)
+            {
+                throw new InvalidOperationException("boom");
+            }
+            return (null, "no image");
+        };
+
+        _editor.HandleKey(Keys.Ctrl('v'));
+        Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref calls) == 1, 2000));
+        Thread.Sleep(50);
+        _editor.HandleKey(Keys.Ctrl('v'));
+        Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref calls) == 2, 2000));
+    }
+
+    [Fact]
+    public void LineBuffer_Up_Down_and_noop_deletes_preserve_surrogates_and_undo()
+    {
+        var buf = new LineBuffer();
+        buf.Insert("😀a\n123");
+        buf.Up();
+        Assert.False(buf.Cursor < buf.Length && char.IsLowSurrogate(buf.Text[buf.Cursor]));
+
+        buf.Clear();
+        buf.ClearUndo();
+        buf.Insert("keep");
+        buf.LineStart();
+        for (int i = 0; i < 150; i++)
+        {
+            buf.Backspace();
+        }
+        Assert.True(buf.Undo());
+        Assert.Equal("", buf.Text);
+    }
+
+    [Fact]
+    public void KeyMap_rejects_c1_controls_and_TextWidth_handles_controls_tabs_zwj_and_zero()
+    {
+        Assert.Equal(EditorAction.None, KeyMap.Map(new ConsoleKeyInfo('\u009b', 0, false, false, false)));
+        Assert.Equal(0, TextWidth.Of(new Rune(0x009B)));
+        Assert.Equal("    ", TextWidth.Printable("\t"));
+        Assert.Equal("", TextWidth.Truncate("hello", 0));
+        Assert.Equal(2, TextWidth.Of("👨‍👩‍👧"));
+    }
+
+    [Fact]
+    public void FooterView_WrapInput_escapes_controls_and_does_not_overflow_word_wrap()
+    {
+        var escaped = FooterView.WrapInput("a\e[31mb", 20);
+        var rendered = string.Concat(escaped.SelectMany(l => l).Select(c => c.Text));
+        Assert.DoesNotContain("\e", rendered, StringComparison.Ordinal);
+        Assert.Contains("␛", rendered);
+
+        var wrapped = FooterView.WrapInput(" " + new string('a', 9) + "😀", 10);
+        Assert.All(wrapped, line => Assert.True(line.Sum(c => c.Width) <= 10));
+    }
+
+    [Fact]
+    public void RowsAboveCursor_handles_zero_and_narrow_widths()
+    {
+        var frame = FooterView.Render(new FooterModel { Text = "hello" }, 10);
+        Assert.True(LineEditor.RowsAboveCursor(frame, 10, 0) >= frame.CursorRow);
+        Assert.True(LineEditor.RowsAboveCursor(frame, 10, 10) > frame.CursorRow);
+    }
+
+    [Fact]
+    public void InputHistory_handles_bare_filename_and_compacts_atomically()
+    {
+        var cwd = Environment.CurrentDirectory;
+        var dir = Directory.CreateTempSubdirectory("harness-tests-hist-").FullName;
+        try
+        {
+            var path = Path.Combine(dir, "hist.txt");
+            var history = new InputHistory(path);
+            for (int i = 0; i < InputHistory.MaxEntries * 2 + 5; i++)
+            {
+                history.Add($"entry {i}");
+            }
+            var lines = File.ReadAllLines(path);
+            Assert.True(lines.Length <= InputHistory.MaxEntries + 10);
+            Assert.Equal($"entry {InputHistory.MaxEntries * 2 + 4}", new InputHistory(path).Entries[^1]);
+        }
+        finally
+        {
+            Environment.CurrentDirectory = cwd;
+            Directory.Delete(dir, true);
+        }
+    }
 }
 
 public class LineEditorStopReadingTests

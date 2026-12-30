@@ -510,9 +510,225 @@ public class StreamingTests
     }
 
     [Fact]
+    public async Task Tool_calls_that_reuse_the_same_index_with_different_ids_stay_separate()
+    {
+        var handler = new Handler((_, _) => Sse(
+            Chunk("""{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"a.txt\"}"}}]}"""),
+            Chunk("""{"tool_calls":[{"index":0,"id":"c2","type":"function","function":{"name":"grep","arguments":"{\"pat"}}]}"""),
+            Chunk("""{"tool_calls":[{"index":0,"function":{"arguments":"tern\":\"x\"}"}}]}"""),
+            Chunk("""{}""", "tool_calls"),
+            "[DONE]"));
+
+        var result = await SendGeneric(handler, new Sink());
+
+        var calls = result.Response!.Choices![0].Message!.ToolCalls!;
+        Assert.Equal(2, calls.Count);
+        Assert.Equal(("c1", "read_file", """{"path":"a.txt"}"""), (calls[0].Id, calls[0].Function!.Name, calls[0].Function!.Arguments));
+        Assert.Equal(("c2", "grep", """{"pattern":"x"}"""), (calls[1].Id, calls[1].Function!.Name, calls[1].Function!.Arguments));
+    }
+
+    [Fact]
+    public async Task Tool_calls_without_index_match_earlier_calls_by_id()
+    {
+        var handler = new Handler((_, _) => Sse(
+            Chunk("""{"tool_calls":[{"id":"c1","type":"function","function":{"name":"read_file","arguments":"{\"path\":"}}]}"""),
+            Chunk("""{"tool_calls":[{"id":"c2","type":"function","function":{"name":"grep","arguments":"{\"pattern\":\"x\"}"}}]}"""),
+            Chunk("""{"tool_calls":[{"id":"c1","function":{"arguments":"\"a.txt\"}"}}]}"""),
+            Chunk("""{}""", "tool_calls"),
+            "[DONE]"));
+
+        var result = await SendGeneric(handler, new Sink());
+
+        var calls = result.Response!.Choices![0].Message!.ToolCalls!;
+        Assert.Equal(2, calls.Count);
+        Assert.Equal(("c1", "read_file", """{"path":"a.txt"}"""), (calls[0].Id, calls[0].Function!.Name, calls[0].Function!.Arguments));
+        Assert.Equal(("c2", "grep", """{"pattern":"x"}"""), (calls[1].Id, calls[1].Function!.Name, calls[1].Function!.Arguments));
+    }
+
+    [Fact]
+    public async Task Empty_reasoning_content_falls_back_to_reasoning_field()
+    {
+        var handler = new Handler((_, _) => Sse(
+            Chunk("""{"reasoning_content":"","reasoning":"thought"}"""),
+            Chunk("""{"content":"ok"}""", "stop"),
+            "[DONE]"));
+        var sink = new Sink();
+
+        var result = await SendGeneric(handler, sink);
+
+        Assert.Equal("thought", result.Response!.Choices![0].Message!.ReasoningContent);
+        Assert.Equal("thought", sink.ReasoningText.ToString());
+    }
+
+    [Fact]
+    public async Task Unexpected_metadata_types_in_stream_do_not_abort_the_reply()
+    {
+        var handler = new Handler((_, _) => Sse(
+            """{"id":12345,"model":99,"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":"bad"}}""",
+            "[DONE]"));
+
+        var result = await SendGeneric(handler, new Sink());
+
+        Assert.Equal("ok", result.Response!.Choices![0].Message!.Content);
+    }
+
+    [Fact]
+    public async Task Stalled_non_sse_body_on_a_stream_request_times_out()
+    {
+        var handler = new StallingJsonHandler();
+        var client = new HttpClient(handler) { BaseAddress = new Uri("http://host/"), Timeout = TimeSpan.FromMilliseconds(300) };
+        using var guard = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        guard.CancelAfter(TimeSpan.FromSeconds(2));
+
+        var result = await new GenericBackend().SendChatAsync(client, Request(), null, guard.Token, new Sink());
+
+        Assert.Null(result.Response);
+        Assert.Contains("timed out", result.Error);
+    }
+
+    private sealed class StallingJsonHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var content = new StreamContent(new StallingStream(Encoding.UTF8.GetBytes("{\"error\":")));
+            content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = content });
+        }
+    }
+
+    [Fact]
+    public async Task Anthropic_stream_keeps_prepopulated_tool_input_when_no_json_deltas_arrive()
+    {
+        var handler = new Handler((_, _) => Sse(
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"model\":\"claude\"}}",
+            "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"read_file\",\"input\":{\"path\":\"a.txt\"}}}",
+            "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}",
+            "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}",
+            "event: message_stop\ndata: {\"type\":\"message_stop\"}"));
+
+        var result = await new Anthropic("k").SendChatAsync(Client(handler, "https://api.anthropic.com/"), Request(), null, Ct, new Sink());
+
+        var call = Assert.Single(result.Response!.Choices![0].Message!.ToolCalls!);
+        Assert.Equal("""{"path":"a.txt"}""", call.Function!.Arguments);
+        Assert.Null(result.Response.Usage);
+    }
+
+    [Fact]
     public void Fake_server_cuts_only_chat_replies_into_chunks()
     {
         Assert.NotNull(FakeModelServer.SseChunks("""{"choices":[{"index":0,"message":{"role":"assistant","content":"hi"}}]}"""));
         Assert.Null(FakeModelServer.SseChunks("""{"choices":[]}"""));
+    }
+
+    [Fact]
+    public async Task Empty_sse_event_line_resets_name_to_null()
+    {
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes("event: custom\nevent:\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n"));
+        var events = new List<SseEvent>();
+        await foreach (var item in SseReader.ReadAsync(stream, Ct))
+        {
+            events.Add(item);
+        }
+
+        var ev = Assert.Single(events);
+        Assert.Null(ev.Name);
+        Assert.Equal("{\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}", ev.Data);
+    }
+
+    [Fact]
+    public async Task OpenAi_responses_stream_ignores_unexpected_json_types_and_empty_event_name()
+    {
+        var handler = new Handler((_, _) => Sse(
+            "event:\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}",
+            "{\"type\":123,\"delta\":456}",
+            "{\"type\":\"response.output_text.delta\",\"delta\":{\"bad\":true}}",
+            "{\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"id\":7,\"name\":9}}",
+            "{\"type\":\"response.function_call_arguments.delta\",\"item_id\":7,\"delta\":9}",
+            "{\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"model\":\"gpt-5\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"hello\"}]}]}}"));
+        var sink = new Sink();
+
+        var result = await new OpenAi("k").SendChatAsync(Client(handler, "https://api.openai.com/"), Request(), null, Ct, sink);
+
+        Assert.Equal("hello", result.Response!.Choices![0].Message!.Content);
+        Assert.Equal("hello", sink.Text.ToString());
+    }
+
+    [Fact]
+    public async Task OpenAi_responses_stream_handles_non_object_failed_response()
+    {
+        var handler = new Handler((_, _) => Sse(
+            "{\"type\":\"response.failed\",\"response\":\"boom\"}"));
+
+        var result = await new OpenAi("k").SendChatAsync(Client(handler, "https://api.openai.com/"), Request(), null, Ct, new Sink());
+
+        Assert.Null(result.Response);
+        Assert.Contains("boom", result.Error);
+    }
+
+    [Fact]
+    public async Task Stream_options_rejection_is_scoped_per_endpoint_and_handles_422()
+    {
+        string model = $"scoped-model-{Guid.NewGuid():N}";
+        int host1Calls = 0;
+        var host1Handler = new Handler((body, _) =>
+        {
+            host1Calls++;
+            if (body.Contains("stream_options"))
+            {
+                return new HttpResponseMessage(HttpStatusCode.UnprocessableEntity)
+                {
+                    Content = new StringContent("""{"detail":"stream_options is not supported"}""", Encoding.UTF8, "application/json")
+                };
+            }
+            return Sse(Chunk("""{"content":"ok1"}""", "stop"), "[DONE]");
+        });
+
+        bool host2SawStreamOptions = false;
+        var host2Handler = new Handler((body, _) =>
+        {
+            host2SawStreamOptions = body.Contains("stream_options");
+            return Sse(Chunk("""{"content":"ok2"}""", "stop"), "[DONE]");
+        });
+
+        var req1 = Request() with { Model = model };
+        var r1 = await new GenericBackend().SendChatAsync(Client(host1Handler, "http://host1/"), req1, null, Ct, new Sink());
+        var r2 = await new GenericBackend().SendChatAsync(Client(host2Handler, "http://host2/"), req1, null, Ct, new Sink());
+
+        Assert.Equal("ok1", r1.Response!.Choices![0].Message!.Content);
+        Assert.Equal(2, host1Calls);
+        Assert.Equal("ok2", r2.Response!.Choices![0].Message!.Content);
+        Assert.True(host2SawStreamOptions);
+    }
+
+    [Fact]
+    public async Task Stream_options_does_not_retry_context_exceeded_400()
+    {
+        string model = $"ctx-model-{Guid.NewGuid():N}";
+        int calls = 0;
+        var handler = new Handler((_, _) =>
+        {
+            calls++;
+            return new HttpResponseMessage(HttpStatusCode.BadRequest)
+            {
+                Content = new StringContent("""{"error":"context_length_exceeded while handling stream_options"}""", Encoding.UTF8, "application/json")
+            };
+        });
+
+        var result = await new GenericBackend().SendChatAsync(Client(handler, "http://ctx-host/"), Request() with { Model = model }, null, Ct, new Sink());
+
+        Assert.True(result.ContextExceeded);
+        Assert.Equal(1, calls);
+    }
+
+    [Fact]
+    public async Task Send_local_does_not_mutate_caller_request()
+    {
+        var handler = new Handler((_, _) => Sse(Chunk("""{"content":"ok"}""", "stop"), "[DONE]"));
+        var request = Request() with { ReasoningEffort = "high", ChatTemplateKwargs = null };
+
+        await new GenericBackend().SendChatAsync(Client(handler, "http://no-mutate/"), request, new ModelThinking { Enabled = false }, Ct, new Sink());
+
+        Assert.Equal("high", request.ReasoningEffort);
+        Assert.Null(request.ChatTemplateKwargs);
     }
 }

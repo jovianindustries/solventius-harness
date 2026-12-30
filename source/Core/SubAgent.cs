@@ -167,7 +167,7 @@ public class SubAgent
         }
 
         request.Messages!.Add(new Message { Role = Role.User, Content = LimitNote });
-        request.ToolChoice = "none";
+        request.ToolChoice = _target.Inference.IsLocal ? null : "none";
         (ChatResponse? last, string? lastError) = await SendAsync(request, ct, new ModelThinking { Enabled = false });
         if (last is null)
         {

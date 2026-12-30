@@ -151,4 +151,57 @@ public class WebMcpTests : IDisposable
 
         Assert.Equal(400, status);
     }
+
+    [Fact]
+    public void Renaming_token_var_strips_old_env_and_editing_url_keeps_custom_headers()
+    {
+        _settings.McpServers["cmd"] = new McpServerConfig { Command = "node", Env = new() { ["OLD_TOK"] = "${OLD_TOK}", ["PLAIN"] = "1" } };
+        _settings.McpServers["web"] = new McpServerConfig { Url = "http://localhost/a", Headers = new() { ["Authorization"] = "Bearer ${A_TOK}", ["X-Custom"] = "keep" } };
+
+        var (s1, _) = Post(new { action = "save", original = "cmd", name = "cmd", kind = "command", command = "node", token_var = "NEW_TOK" });
+        var (s2, _) = Post(new { action = "save", original = "web", name = "web", kind = "url", url = "http://localhost/a", token_var = "B_TOK" });
+        var (badHeader, badBody) = Post(new { action = "save", name = "bad", kind = "url", url = "http://localhost/a", token_var = "TOK", token_header = "Bad Header:1" });
+
+        Assert.Equal(200, s1);
+        Assert.DoesNotContain("OLD_TOK", _settings.McpServers["cmd"].Env!.Keys);
+        Assert.Equal("${NEW_TOK}", _settings.McpServers["cmd"].Env!["NEW_TOK"]);
+        Assert.Equal("1", _settings.McpServers["cmd"].Env!["PLAIN"]);
+        Assert.Equal(200, s2);
+        Assert.Equal("keep", _settings.McpServers["web"].Headers!["X-Custom"]);
+        Assert.Equal("Bearer ${B_TOK}", _settings.McpServers["web"].Headers!["Authorization"]);
+        Assert.Equal(400, badHeader);
+        Assert.Contains("header", (string?)badBody["error"]);
+    }
+
+    [Fact]
+    public async Task Failed_save_rolls_back_mcp_server_changes()
+    {
+        _settings.McpServers["a"] = new McpServerConfig { Url = "http://localhost/a" };
+
+        var (status, _) = await WebMcp.PostAsync(_mcp, JsonSerializer.SerializeToElement(new { action = "remove", name = "a" }), () => "disk full", _credentials, Ct);
+
+        Assert.Equal(500, status);
+        Assert.Contains("a", _settings.McpServers.Keys);
+    }
+
+    [Fact]
+    public async Task Test_does_not_double_expand_dollar_braces_in_secret()
+    {
+        string? seen = null;
+        var mcp = new McpManager(_settings)
+        {
+            CredentialsPath = _credentials,
+            TransportFactory = s =>
+            {
+                var expanded = _mcp.Expand(s.Config.Headers!["Authorization"], secret: true, new Dictionary<string, string> { ["TOK"] = "val-${MISSING_VAR}" });
+                seen = expanded;
+                return new FakeMcpServer().Connect(s);
+            }
+        };
+        var (status, json) = await WebMcp.PostAsync(mcp, JsonSerializer.SerializeToElement(new { action = "test", name = "t", kind = "url", url = "http://localhost/a", token_var = "TOK", token_value = "val-${MISSING_VAR}" }), () => null, _credentials, Ct);
+
+        Assert.Equal(200, status);
+        Assert.True((bool)JsonNode.Parse(json)!["ok"]!);
+        Assert.Equal("Bearer val-${MISSING_VAR}", seen);
+    }
 }

@@ -943,7 +943,7 @@ public class CloudBackendTests
     }
 
     [Fact]
-    public void OpenAi_responses_tool_images_follow_the_function_output()
+    public void OpenAi_responses_tool_images_go_in_the_function_call_output()
     {
         var request = new ChatRequest { Model = "g", Messages = [
             new Message { Role = Role.User, Content = "look" },
@@ -953,10 +953,162 @@ public class CloudBackendTests
         var input = OpenAi.BuildRequest(request, null)["input"]!.AsArray();
 
         var output = input.First(i => (string?)i!["type"] == "function_call_output")!;
-        var after = input[input.IndexOf(output) + 1]!;
-        Assert.Equal("the scene", (string?)output["output"]);
-        Assert.Equal("user", (string?)after["role"]);
-        Assert.Equal(["input_text", "input_image"], after["content"]!.AsArray().Select(p => (string?)p!["type"]));
+        Assert.Equal(input.Count - 1, input.IndexOf(output));
+        var parts = output["output"]!.AsArray();
+        Assert.Equal(["input_text", "input_image"], parts.Select(p => (string?)p!["type"]));
+        Assert.Equal("the scene", (string?)parts[0]!["text"]);
+        Assert.Equal("data:image/png;base64,QUJD", (string?)parts[1]!["image_url"]);
+    }
+
+    [Fact]
+    public void OpenAi_responses_parallel_tool_images_do_not_split_tool_outputs()
+    {
+        var request = new ChatRequest { Model = "g", Messages = [
+            new Message { Role = Role.User, Content = "look" },
+            new Message { Role = Role.Assistant, ToolCalls = [
+                new ToolCall { Id = "t1", Type = "function", Function = new FunctionCall { Name = "shot", Arguments = "{}" } },
+                new ToolCall { Id = "t2", Type = "function", Function = new FunctionCall { Name = "info", Arguments = "{}" } }] },
+            new Message { Role = Role.Tool, ToolCallId = "t1", Content = "the scene", Images = [Img("shot.png")] },
+            new Message { Role = Role.Tool, ToolCallId = "t2", Content = "ok" }] };
+
+        var input = OpenAi.BuildRequest(request, null)["input"]!.AsArray();
+
+        Assert.Equal(["user", "function_call", "function_call", "function_call_output", "function_call_output"],
+            input.Select(i => (string?)i!["type"] ?? (string?)i["role"]));
+    }
+
+    [Fact]
+    public async Task OpenAi_non_streaming_rejects_nameless_tool_call_and_normalizes_blank_arguments()
+    {
+        var nameless = new Handler(_ => (HttpStatusCode.OK, """{"status":"completed","output":[{"type":"function_call","call_id":"c1","arguments":"{}"}]}"""));
+        var blankArgs = new Handler(_ => (HttpStatusCode.OK, """{"status":"completed","output":[{"type":"function_call","call_id":"c1","name":"list_dir","arguments":"   "}]}"""));
+
+        var bad = await new OpenAi("k").SendChatAsync(Client(nameless, OpenAiEndpoint), Request(new Message { Role = Role.User, Content = "hi" }), null, Ct);
+        var ok = await new OpenAi("k").SendChatAsync(Client(blankArgs, OpenAiEndpoint), Request(new Message { Role = Role.User, Content = "hi" }), null, Ct);
+
+        Assert.Null(bad.Response);
+        Assert.Contains("tool call without a name", bad.Error);
+        Assert.Equal("{}", ok.Response!.Choices![0].Message!.ToolCalls![0].Function!.Arguments);
+    }
+
+    [Fact]
+    public async Task OpenAi_requests_reasoning_summary_and_falls_back_when_org_is_unverified()
+    {
+        var handler = new Handler(request =>
+        {
+            var body = request.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+            return body.Contains("\"summary\"")
+                ? (HttpStatusCode.BadRequest, """{"error":{"message":"Your organization must be verified to generate reasoning summaries.","type":"invalid_request_error","param":"reasoning.summary"}}""")
+                : (HttpStatusCode.OK, OpenAiResponse);
+        });
+        var openAi = new OpenAi("k");
+        var request = new ChatRequest { Model = "gpt-5.2", Messages = [new Message { Role = Role.User, Content = "hi" }] };
+
+        var first = await openAi.SendChatAsync(Client(handler, OpenAiEndpoint), request, new ModelThinking { Level = "high" }, Ct);
+        var second = await openAi.SendChatAsync(Client(handler, OpenAiEndpoint), request, new ModelThinking { Level = "high" }, Ct);
+
+        Assert.NotNull(first.Response);
+        Assert.NotNull(second.Response);
+        Assert.Equal(3, handler.Requests.Count);
+        Assert.Equal("auto", (string?)JsonNode.Parse(handler.Requests[0].Body!)!["reasoning"]!["summary"]);
+        Assert.Null(JsonNode.Parse(handler.Requests[1].Body!)!["reasoning"]!["summary"]);
+        Assert.Equal("high", (string?)JsonNode.Parse(handler.Requests[1].Body!)!["reasoning"]!["effort"]);
+        Assert.Null(JsonNode.Parse(handler.Requests[2].Body!)!["reasoning"]!["summary"]);
+    }
+
+    [Fact]
+    public void Anthropic_and_OpenAi_return_null_usage_when_response_has_no_usage()
+    {
+        var claude = Anthropic.ParseResponse("""{"content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn"}""")!;
+        var openAi = OpenAi.ParseResponse("""{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"ok"}]}]}""")!;
+
+        Assert.Null(claude.Usage);
+        Assert.Null(openAi.Usage);
+    }
+
+    [Fact]
+    public void Anthropic_omits_tool_choice_when_there_are_no_tools()
+    {
+        var request = Request(new Message { Role = Role.User, Content = "hi" }) with { ToolChoice = "none" };
+
+        var body = Anthropic.BuildRequest(request, null);
+
+        Assert.False(body.ContainsKey("tool_choice"));
+    }
+
+    [Fact]
+    public async Task Anthropic_context_exceeded_thinking_budget_error_is_not_retried_as_unsupported_thinking()
+    {
+        var handler = new Handler(_ => (HttpStatusCode.BadRequest, """{"type":"error","error":{"type":"invalid_request_error","code":"thinking_budget_capacity_insufficient","message":"effective output capacity after the thinking budget must fit"}}"""));
+        var claude = new Anthropic("k");
+        var request = new ChatRequest { Model = "claude-opus-5-5", Messages = [new Message { Role = Role.User, Content = "hi" }] };
+
+        var result = await claude.SendChatAsync(Client(handler, AnthropicEndpoint), request, new ModelThinking { Enabled = true }, Ct);
+
+        Assert.Null(result.Response);
+        Assert.True(result.ContextExceeded);
+        Assert.Null(result.Notice);
+        Assert.Single(handler.Requests);
+    }
+
+    [Fact]
+    public async Task Gemini_rejected_thinking_off_is_retried_without_reasoning_effort_and_remembered()
+    {
+        var handler = new Handler(request =>
+        {
+            var body = request.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+            return body.Contains("\"reasoning_effort\":\"none\"")
+                ? (HttpStatusCode.BadRequest, """{"error":{"message":"Thinking cannot be disabled for this model (reasoning_effort: none)","status":"INVALID_ARGUMENT"}}""")
+                : (HttpStatusCode.OK, OpenAiReply);
+        });
+        var gemini = new Gemini("k");
+        var request = new ChatRequest { Model = "gemini-3-pro", Messages = [new Message { Role = Role.User, Content = "hi" }] };
+        var thinking = new ModelThinking { Enabled = false };
+
+        var first = await gemini.SendChatAsync(Client(handler, GeminiEndpoint), request, thinking, Ct);
+        var second = await gemini.SendChatAsync(Client(handler, GeminiEndpoint), request, thinking, Ct);
+
+        Assert.Equal("hi", first.Response!.Choices![0].Message!.Content);
+        Assert.Contains("can't turn thinking off", first.Notice);
+        Assert.Null(second.Notice);
+        Assert.Equal(3, handler.Requests.Count);
+        Assert.False(JsonNode.Parse(handler.Requests[1].Body!)!.AsObject().ContainsKey("reasoning_effort"));
+        Assert.False(JsonNode.Parse(handler.Requests[2].Body!)!.AsObject().ContainsKey("reasoning_effort"));
+    }
+
+    [Theory]
+    [InlineData(null, "low", "low")]
+    [InlineData(false, null, "none")]
+    [InlineData(false, "high", "none")]
+    [InlineData(true, "high", "high")]
+    [InlineData(true, null, null)]
+    public async Task Ollama_thinking_uses_reasoning_effort_not_template_kwargs(bool? enabled, string? level, string? expected)
+    {
+        var handler = new Handler(_ => (HttpStatusCode.OK, OpenAiReply));
+        var request = Request(new Message { Role = Role.User, Content = "hi" });
+        request.ChatTemplateKwargs = new ChatTemplateKwargs { EnableThinking = true };
+
+        await new Ollama().SendChatAsync(Client(handler, "http://host:11434/"), request, new ModelThinking { Enabled = enabled, Level = level }, Ct);
+
+        var body = JsonNode.Parse(handler.Requests.Single().Body!)!.AsObject();
+        Assert.Equal(expected, (string?)body["reasoning_effort"]);
+        Assert.False(body.ContainsKey("chat_template_kwargs"));
+    }
+
+    [Theory]
+    [InlineData(null, "low", "low", null)]
+    [InlineData(false, null, "none", false)]
+    [InlineData(true, "high", "high", true)]
+    public async Task Vllm_thinking_sends_top_level_reasoning_effort_and_template_enable_thinking(bool? enabled, string? level, string? expectedEffort, bool? expectedEnable)
+    {
+        var handler = new Handler(_ => (HttpStatusCode.OK, OpenAiReply));
+        var request = Request(new Message { Role = Role.User, Content = "hi" });
+
+        await new Vllm().SendChatAsync(Client(handler, "http://host:8000/"), request, new ModelThinking { Enabled = enabled, Level = level }, Ct);
+
+        var body = JsonNode.Parse(handler.Requests.Single().Body!)!.AsObject();
+        Assert.Equal(expectedEffort, (string?)body["reasoning_effort"]);
+        Assert.Equal(expectedEnable, (bool?)body["chat_template_kwargs"]?["enable_thinking"]);
     }
 
     [Fact]

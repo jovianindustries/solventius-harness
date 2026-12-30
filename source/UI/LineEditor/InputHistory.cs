@@ -1,15 +1,20 @@
 using System.Text;
 
+using SolventiusHarness.Core;
+using SolventiusHarness.Tools;
+
 namespace SolventiusHarness.UI.LineEditor;
 
 public class InputHistory
 {
     public const int MaxEntries = 500;
+    public const int MaxFileBytes = 4 * 1024 * 1024;
 
     private readonly List<string> _entries = [];
     private readonly string? _file;
     private int _position;
     private string _draft = "";
+    private int _fileLines;
 
     public InputHistory(string? file = null)
     {
@@ -113,12 +118,41 @@ public class InputHistory
         }
         try
         {
-            if (File.Exists(_file))
+            if (!File.Exists(_file) || ToolContext.IsLink(_file))
             {
-                _entries.AddRange(File.ReadAllLines(_file).Where(l => l.Length > 0).TakeLast(MaxEntries).Select(Decode));
+                return;
+            }
+            var tail = new Queue<string>(MaxEntries + 1);
+            using var stream = new FileStream(_file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            if (stream.Length > MaxFileBytes)
+            {
+                stream.Seek(-MaxFileBytes, SeekOrigin.End);
+            }
+            using var reader = new StreamReader(stream, Encoding.UTF8);
+            if (stream.Position > 0)
+            {
+                reader.ReadLine();
+            }
+            string? line;
+            while ((line = reader.ReadLine()) is not null)
+            {
+                if (line.Length == 0)
+                {
+                    continue;
+                }
+                _fileLines++;
+                if (tail.Count == MaxEntries)
+                {
+                    tail.Dequeue();
+                }
+                tail.Enqueue(line);
+            }
+            foreach (var raw in tail)
+            {
+                _entries.Add(Decode(raw));
             }
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
         {
         }
     }
@@ -131,16 +165,93 @@ public class InputHistory
         }
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(_file)!);
-            File.AppendAllLines(_file, [Encode(entry)]);
-            var lines = File.ReadAllLines(_file);
-            if (lines.Length > MaxEntries * 2)
+            if (ToolContext.IsLink(_file))
             {
-                File.WriteAllLines(_file, lines.TakeLast(MaxEntries));
+                return;
+            }
+            var dir = Path.GetDirectoryName(_file);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+            if (!File.Exists(_file))
+            {
+                using var created = OwnerOnly.Create(_file);
+                using var writer = new StreamWriter(created, new UTF8Encoding(false));
+                writer.WriteLine(Encode(entry));
+                _fileLines = 1;
+                return;
+            }
+            File.AppendAllLines(_file, [Encode(entry)]);
+            _fileLines++;
+            if (_fileLines > MaxEntries * 2)
+            {
+                Compact();
             }
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
         {
+        }
+    }
+
+    private void Compact()
+    {
+        if (_file is null || ToolContext.IsLink(_file))
+        {
+            return;
+        }
+        string temp = $"{_file}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            var lines = new Queue<string>(MaxEntries + 1);
+            using (var stream = new FileStream(_file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                if (stream.Length > MaxFileBytes)
+                {
+                    stream.Seek(-MaxFileBytes, SeekOrigin.End);
+                }
+                using var reader = new StreamReader(stream, Encoding.UTF8);
+                if (stream.Position > 0)
+                {
+                    reader.ReadLine();
+                }
+                string? line;
+                while ((line = reader.ReadLine()) is not null)
+                {
+                    if (line.Length == 0)
+                    {
+                        continue;
+                    }
+                    if (lines.Count == MaxEntries)
+                    {
+                        lines.Dequeue();
+                    }
+                    lines.Enqueue(line);
+                }
+            }
+            using (var stream = OwnerOnly.Create(temp))
+            using (var writer = new StreamWriter(stream, new UTF8Encoding(false)))
+            {
+                foreach (var line in lines)
+                {
+                    writer.WriteLine(line);
+                }
+            }
+            File.Move(temp, _file, overwrite: true);
+            _fileLines = lines.Count;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            try
+            {
+                if (File.Exists(temp))
+                {
+                    File.Delete(temp);
+                }
+            }
+            catch
+            {
+            }
         }
     }
 }

@@ -20,6 +20,7 @@ namespace SolventiusHarness;
 [JsonSerializable(typeof(ServerModelDataSet))]
 [JsonSerializable(typeof(OllamaVersion))]
 [JsonSerializable(typeof(OllamaModelList))]
+[JsonSerializable(typeof(OllamaModel))]
 [JsonSerializable(typeof(LmStudioModelList))]
 [JsonSerializable(typeof(GeminiModelList))]
 [JsonSerializable(typeof(GeminiModel))]

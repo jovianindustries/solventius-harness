@@ -106,4 +106,46 @@ public class ConsoleUiTests : IDisposable
 
         Assert.StartsWith("Plan · claude (Anthropic) >> ", _output.ToString());
     }
+
+    [Fact]
+    public async Task StartTurn_records_stats_without_ReadInputAsync()
+    {
+        Console.SetIn(new StringReader("next\n"));
+
+        _ui.StartTurn();
+        _ui.ShowStats(new Timings { PromptN = null, CacheN = null, PredictedN = 10, PredictedMs = 100 }, 1000);
+        await _ui.ReadInputAsync(SessionMode.Manual, CancellationToken.None);
+
+        var text = _output.ToString();
+        Assert.Contains("prompt 0 · cached 0", text);
+    }
+
+    [Fact]
+    public void BackgroundUi_Cut_caps_single_long_line_by_chars()
+    {
+        var huge = new string('a', BackgroundUi.LiveResultChars + 500);
+
+        var cut = BackgroundUi.Cut(huge);
+
+        Assert.Contains("more chars", cut);
+        Assert.True(cut.Length < huge.Length);
+    }
+
+    [Fact]
+    public void HeadlessUi_forwards_agent_callbacks_to_inner()
+    {
+        var inner = new FakeUi();
+        using var budget = new HeadlessBudget(TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1));
+        var headless = new HeadlessUi(inner, budget);
+        Action<int> stop = _ => { };
+        Action<int> open = _ => { };
+
+        headless.StopAgent = stop;
+        headless.OpenAgentLog = open;
+
+        Assert.Same(stop, inner.StopAgent);
+        Assert.Same(open, inner.OpenAgentLog);
+        Assert.Same(stop, headless.StopAgent);
+        Assert.Same(open, headless.OpenAgentLog);
+    }
 }

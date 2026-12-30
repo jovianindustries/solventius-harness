@@ -10,6 +10,7 @@ namespace SolventiusHarness.UI
 {
     public class SpectreUi : IUserInterface
     {
+        private readonly Lock _consoleLock = new();
         private CancellationTokenSource _turn = new();
         private readonly IAnsiConsole _console;
         private readonly bool _interactive;
@@ -43,6 +44,17 @@ namespace SolventiusHarness.UI
             public string? Summary { get; set; }
             public string? Color { get; set; }
             public bool Full { get; set; }
+
+            public ToolRun Snapshot()
+            {
+                return new ToolRun(Name, Arguments)
+                {
+                    Result = Result,
+                    Summary = Summary,
+                    Color = Color,
+                    Full = Full
+                };
+            }
         }
         private readonly GitBranch _gitBranch = new();
         private readonly List<(Action Write, bool Tool)> _transcript = [];
@@ -54,12 +66,16 @@ namespace SolventiusHarness.UI
             _interactive = console == null && !Console.IsOutputRedirected;
             if (_interactive)
             {
-                Console.OutputEncoding = Encoding.UTF8;
-                // Herdr applies pane OSC 10/11 as a transient override of the pane's
-                // default colors, so theming the console inside Herdr leaves the pane
-                // dim (grey on near-black). Only theme real terminal applications.
+                try
+                {
+                    Console.OutputEncoding = Encoding.UTF8;
+                }
+                catch (IOException)
+                {
+                }
                 var inHerdr = Environment.GetEnvironmentVariable("HERDR_ENV") == "1";
-                if (!inHerdr)
+                var dumb = Environment.GetEnvironmentVariable("TERM") == "dumb";
+                if (!inHerdr && !dumb)
                 {
                     if (UiTheme.ConsoleBackground.Length > 0)
                     {
@@ -73,6 +89,7 @@ namespace SolventiusHarness.UI
                     }
                 }
                 _spinner = new Spinner();
+                AppDomain.CurrentDomain.ProcessExit += (_, _) => _spinner.Dispose();
             }
 
             _console = console ?? AnsiConsole.Console;
@@ -80,8 +97,24 @@ namespace SolventiusHarness.UI
             Console.CancelKeyPress += (_, e) =>
             {
                 e.Cancel = true;
-                _turn.Cancel();
+                CancelTurn();
             };
+        }
+
+        private void CancelTurn()
+        {
+            try
+            {
+                Volatile.Read(ref _turn).Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+
+        private static string SafeMarkup(string text)
+        {
+            return Markup.Escape(TerminalText.Visible(text));
         }
 
         public bool EnableLineEditor(LineEditorOptions options, ITerminal? terminal = null)
@@ -95,7 +128,7 @@ namespace SolventiusHarness.UI
             var completer = new CommandCompleter(options.Commands, options.Workspace);
             _editor = new LineEditor.LineEditor(terminal ?? new ConsoleTerminal(), new InputHistory(options.HistoryFile), FooterStatus, completer)
             {
-                Interrupt = () => _turn.Cancel(),
+                Interrupt = CancelTurn,
                 CycleMode = () =>
                 {
                     if (options.Mode() == Core.SessionMode.Restricted)
@@ -191,19 +224,22 @@ namespace SolventiusHarness.UI
             }
             if (_editor is null)
             {
-                BeforeOutput(tool);
-                write();
+                lock (_consoleLock)
+                {
+                    BeforeOutput(tool);
+                    write();
+                }
                 return;
             }
 
             _editor.Print(() =>
             {
+                Emit(write, tool);
                 _transcript.Add((write, tool));
                 if (_transcript.Count > UiTheme.ReplayMaxBlocks)
                 {
                     _transcript.RemoveAt(0);
                 }
-                Emit(write, tool);
             });
         }
 
@@ -233,8 +269,9 @@ namespace SolventiusHarness.UI
 
         public CancellationToken GetTurnToken()
         {
-            _turn = new CancellationTokenSource();
-            return _turn.Token;
+            var next = new CancellationTokenSource();
+            Interlocked.Exchange(ref _turn, next).Dispose();
+            return next.Token;
         }
 
         public async Task<string?> ReadInputAsync(SessionMode mode, CancellationToken ct, string? target = null)
@@ -269,8 +306,8 @@ namespace SolventiusHarness.UI
         {
             Write(() =>
             {
-                _console.Write(new Markup($"[{UiTheme.Btw}]btw › {Markup.Escape(question)}[/]\n"));
-                _console.Write(new Markup($"{Markup.Escape(answer)}\n"));
+                _console.Write(new Markup($"[{UiTheme.Btw}]btw › {SafeMarkup(question)}[/]\n"));
+                _console.Write(new Markup($"{SafeMarkup(answer)}\n"));
                 _console.WriteLine();
             });
         }
@@ -280,13 +317,13 @@ namespace SolventiusHarness.UI
             var grid = new Grid();
             grid.AddColumn(new GridColumn().NoWrap().PadRight(2));
             grid.AddColumn();
-            grid.AddRow(Label("model"), new Markup(model is { Length: > 0 } ? Markup.Escape(model) : $"[{UiTheme.WarningLabel}]none, pick one with /model[/]"));
+            grid.AddRow(Label("model"), new Markup(model is { Length: > 0 } ? SafeMarkup(model) : $"[{UiTheme.WarningLabel}]none, pick one with /model[/]"));
             if (!string.IsNullOrEmpty(context))
             {
-                grid.AddRow(Label("context"), new Markup(Markup.Escape(context)));
+                grid.AddRow(Label("context"), new Markup(SafeMarkup(context)));
             }
-            grid.AddRow(Label("endpoint"), new Markup(Markup.Escape(endpoint ?? "")));
-            grid.AddRow(Label("workspace"), new Markup(Markup.Escape(workspace ?? "")));
+            grid.AddRow(Label("endpoint"), new Markup(SafeMarkup(endpoint ?? "")));
+            grid.AddRow(Label("workspace"), new Markup(SafeMarkup(workspace ?? "")));
             grid.AddRow(Label("mode"), new Markup(ModeMarkup(mode)));
 
             var tips = _editor is null
@@ -311,7 +348,7 @@ namespace SolventiusHarness.UI
 
         public void ShowUserMessage(string text)
         {
-            var escaped = Markup.Escape(text).Replace("\n", "\n   ");
+            var escaped = SafeMarkup(text).Replace("\n", "\n   ");
             Write(() =>
             {
                 _console.Write(new Rule().RuleStyle(UiTheme.InputRule));
@@ -327,8 +364,7 @@ namespace SolventiusHarness.UI
             bool first = true;
             if (_replyStreaming)
             {
-                string printed = _replyText[.._replyPrinted];
-                if (text.StartsWith(printed, StringComparison.Ordinal))
+                if (text.AsSpan().StartsWith(_replyText.AsSpan(0, _replyPrinted), StringComparison.Ordinal))
                 {
                     text = text[_replyPrinted..];
                     first = _replyPrinted == 0;
@@ -348,13 +384,13 @@ namespace SolventiusHarness.UI
         public void ShowReplyProgress(string textSoFar)
         {
             ClearReasoningProgress();
-            if (_replyPrinted > textSoFar.Length || !textSoFar.StartsWith(_replyText[.._replyPrinted], StringComparison.Ordinal))
+            if (_replyPrinted > textSoFar.Length || !textSoFar.AsSpan().StartsWith(_replyText.AsSpan(0, _replyPrinted), StringComparison.Ordinal))
             {
                 _replyPrinted = 0;
             }
             _replyStreaming = true;
             _replyText = textSoFar;
-            int done = FinishedReplyLength(textSoFar);
+            int done = FinishedReplyLength(textSoFar, _replyPrinted);
             if (done > _replyPrinted)
             {
                 string blocks = textSoFar[_replyPrinted..done];
@@ -409,10 +445,15 @@ namespace SolventiusHarness.UI
 
         public static List<string> LiveRows(string text, int width, int maxRows)
         {
+            width = Math.Max(width, 1);
+            maxRows = Math.Max(maxRows, 1);
+            var trimmed = text.TrimEnd();
+            var rawLines = trimmed.Split('\n');
+            int startLine = Math.Max(0, rawLines.Length - maxRows);
             var rows = new List<string>();
-            foreach (var raw in text.TrimEnd().Split('\n'))
+            for (int i = startLine; i < rawLines.Length; i++)
             {
-                var line = raw.TrimEnd('\r').Replace('\t', ' ');
+                var line = TerminalText.Visible(rawLines[i].TrimEnd('\r')).Replace('\t', ' ');
                 if (line.Length == 0)
                 {
                     rows.Add("");
@@ -424,6 +465,10 @@ namespace SolventiusHarness.UI
                     if (cut <= 0)
                     {
                         cut = width;
+                        if (cut > 1 && char.IsHighSurrogate(line[cut - 1]))
+                        {
+                            cut--;
+                        }
                     }
                     rows.Add(line[..cut].TrimEnd());
                     line = line[cut..].TrimStart();
@@ -435,36 +480,69 @@ namespace SolventiusHarness.UI
 
         public static int FinishedReplyLength(string text)
         {
-            int done = 0;
+            return FinishedReplyLength(text, 0);
+        }
+
+        private static int FinishedReplyLength(string text, int start)
+        {
+            int done = start;
             bool inFence = false;
+            char fenceChar = '\0';
+            int fenceLength = 0;
             bool blank = false;
-            int pos = 0;
-            while (pos < text.Length)
+            int pos = start;
+            var span = text.AsSpan();
+            while (pos < span.Length)
             {
-                int end = text.IndexOf('\n', pos);
-                if (end < 0)
+                int relEnd = span[pos..].IndexOf('\n');
+                if (relEnd < 0)
                 {
-                    if (blank && !inFence && StartsNewBlock(text[pos..]))
+                    if (blank && !inFence && StartsNewBlock(span[pos..]))
                     {
                         done = pos;
                     }
                     break;
                 }
-                string line = text[pos..end].TrimEnd('\r');
-                if (line.TrimStart().StartsWith("```", StringComparison.Ordinal) || line.TrimStart().StartsWith("~~~", StringComparison.Ordinal))
+                int end = pos + relEnd;
+                var line = span[pos..end];
+                if (line.Length > 0 && line[^1] == '\r')
                 {
-                    if (!inFence && blank)
+                    line = line[..^1];
+                }
+                var trimmedStart = line.TrimStart();
+                if (TryFence(trimmedStart, out char markerChar, out int markerLen, out var rest))
+                {
+                    if (!inFence)
                     {
-                        done = pos;
+                        if (markerChar != '`' || !rest.Contains('`'))
+                        {
+                            if (blank)
+                            {
+                                done = pos;
+                            }
+                            inFence = true;
+                            fenceChar = markerChar;
+                            fenceLength = markerLen;
+                            blank = false;
+                            pos = end + 1;
+                            continue;
+                        }
                     }
-                    inFence = !inFence;
-                    blank = false;
+                    else if (markerChar == fenceChar && markerLen >= fenceLength && rest.IsWhiteSpace())
+                    {
+                        inFence = false;
+                        fenceChar = '\0';
+                        fenceLength = 0;
+                        blank = false;
+                        pos = end + 1;
+                        continue;
+                    }
                 }
-                else if (inFence)
+                if (inFence)
                 {
                     blank = false;
                 }
-                else if (line.Trim().Length == 0)
+                else if (trimmedStart.Length == 0)
                 {
                     blank = true;
                 }
@@ -481,13 +559,38 @@ namespace SolventiusHarness.UI
             return done;
         }
 
-        private static bool StartsNewBlock(string line)
+        private static bool TryFence(ReadOnlySpan<char> trimmedStart, out char markerChar, out int markerLen, out ReadOnlySpan<char> rest)
+        {
+            markerChar = '\0';
+            markerLen = 0;
+            rest = default;
+            if (trimmedStart.Length < 3 || (trimmedStart[0] != '`' && trimmedStart[0] != '~'))
+            {
+                return false;
+            }
+            char c = trimmedStart[0];
+            int len = 0;
+            while (len < trimmedStart.Length && trimmedStart[len] == c)
+            {
+                len++;
+            }
+            if (len < 3)
+            {
+                return false;
+            }
+            markerChar = c;
+            markerLen = len;
+            rest = trimmedStart[len..];
+            return true;
+        }
+
+        private static bool StartsNewBlock(ReadOnlySpan<char> line)
         {
             if (line.Length == 0 || char.IsWhiteSpace(line[0]))
             {
                 return false;
             }
-            if (line.StartsWith("- ", StringComparison.Ordinal) || line.StartsWith("* ", StringComparison.Ordinal) || line.StartsWith("+ ", StringComparison.Ordinal) || line.StartsWith('|'))
+            if (line.StartsWith("- ", StringComparison.Ordinal) || line.StartsWith("* ", StringComparison.Ordinal) || line.StartsWith("+ ", StringComparison.Ordinal) || line[0] == '|')
             {
                 return false;
             }
@@ -550,13 +653,13 @@ namespace SolventiusHarness.UI
 
         public void ShowReasoningStream(string textSoFar)
         {
-            if (_reasoningPrinted > textSoFar.Length || !textSoFar.StartsWith(_reasoningText[.._reasoningPrinted], StringComparison.Ordinal))
+            if (_reasoningPrinted > textSoFar.Length || !textSoFar.AsSpan().StartsWith(_reasoningText.AsSpan(0, _reasoningPrinted), StringComparison.Ordinal))
             {
                 _reasoningPrinted = 0;
             }
             _reasoningStreaming = true;
             _reasoningText = textSoFar;
-            int done = FinishedReplyLength(textSoFar);
+            int done = FinishedReplyLength(textSoFar, _reasoningPrinted);
             if (done > _reasoningPrinted)
             {
                 string blocks = textSoFar[_reasoningPrinted..done];
@@ -572,7 +675,7 @@ namespace SolventiusHarness.UI
 
         private void WriteReasoning(string text, bool first)
         {
-            var body = Markup.Escape(text.Trim('\r', '\n'));
+            var body = SafeMarkup(text.Trim('\r', '\n'));
             Write(() =>
             {
                 var grid = new Grid();
@@ -612,8 +715,7 @@ namespace SolventiusHarness.UI
             ClearReasoningProgress();
             if (_reasoningStreaming)
             {
-                string printed = _reasoningText[.._reasoningPrinted];
-                bool continues = text.StartsWith(printed, StringComparison.Ordinal);
+                bool continues = text.AsSpan().StartsWith(_reasoningText.AsSpan(0, _reasoningPrinted), StringComparison.Ordinal);
                 string rest = continues ? text[_reasoningPrinted..] : text;
                 bool first = !continues || _reasoningPrinted == 0;
                 ResetReasoningStream();
@@ -628,7 +730,7 @@ namespace SolventiusHarness.UI
             {
                 if (expanded)
                 {
-                    _console.Write(new Panel(new Markup(Markup.Escape(text)))
+                    _console.Write(new Panel(new Markup(SafeMarkup(text)))
                     {
                         Header = new PanelHeader($"[{UiTheme.ReasoningHeader}]reasoning · {text.Length} chars[/]"),
                         Border = UiTheme.PanelBorder,
@@ -712,19 +814,19 @@ namespace SolventiusHarness.UI
 
         private void WriteResult(string name, string result, string summary, string color, ResultView view)
         {
-            _console.Write(new Markup($"  [{UiTheme.Rule}]└[/] [{color}]{Markup.Escape(summary)}[/]\n"));
+            _console.Write(new Markup($"  [{UiTheme.Rule}]└[/] [{color}]{SafeMarkup(summary)}[/]\n"));
             if (view == ResultView.Summary)
             {
                 return;
             }
 
-            var lines = result.Replace("\r\n", "\n").TrimEnd('\n').Split('\n');
+            var lines = TerminalText.Visible(result.Replace("\r\n", "\n")).TrimEnd('\n').Split('\n');
             int maxLines = view == ResultView.Capped ? UiTheme.ToolResultMaxLines : 0;
             var shown = maxLines > 0 && lines.Length > maxLines
                 ? lines.Take(maxLines).Select(Markup.Escape)
                     .Append($"[{UiTheme.Rule}]… {lines.Length - maxLines} more lines[/]")
                 : lines.Select(Markup.Escape);
-            var header = $"{name} result · {lines.Length} {(lines.Length == 1 ? "line" : "lines")}";
+            var header = $"{TerminalText.Visible(name)} result · {lines.Length} {(lines.Length == 1 ? "line" : "lines")}";
             var panel = new Panel(new Markup(string.Join("\n", shown)))
             {
                 Header = new PanelHeader($"[{UiTheme.ToolResultHeader}]{Markup.Escape(header)}[/]"),
@@ -774,7 +876,7 @@ namespace SolventiusHarness.UI
             {
                 return;
             }
-            var line = latestLine.Replace('\r', ' ').Replace('\n', ' ').Trim();
+            var line = TerminalText.Visible(latestLine).Replace('\r', ' ').Replace('\n', ' ').Trim();
             lock (_run)
             {
                 _reasoningLine = line.Length == 0 ? null : line;
@@ -814,15 +916,15 @@ namespace SolventiusHarness.UI
 
         public static (string Text, string Color, bool Running) AgentRow(AgentStatus agent, DateTime now, bool first)
         {
-            var task = agent.Task.Replace('\n', ' ').Trim();
+            var task = TerminalText.Visible(agent.Task).Replace('\n', ' ').Trim();
             if (task.Length > UiTheme.AgentTaskMaxChars)
             {
-                task = task[..(UiTheme.AgentTaskMaxChars - 1)] + "…";
+                task = ToolViews.Truncate(task, UiTheme.AgentTaskMaxChars - 1);
             }
             var text = $"{agent.Number} · {task}";
             if (agent.CurrentTool is { Length: > 0 } tool)
             {
-                text += $" · {tool.Replace('\n', ' ')}";
+                text += $" · {TerminalText.Visible(tool).Replace('\n', ' ')}";
             }
             text += agent.State switch
             {
@@ -874,7 +976,7 @@ namespace SolventiusHarness.UI
                     _run.RemoveAt(_run.Count - 1);
                     dropped = true;
                 }
-                run = _run.ToList();
+                run = _run.Select(r => r.Snapshot()).ToList();
                 expanded = _runExpanded;
                 _run.Clear();
                 _runExpanded = false;
@@ -914,7 +1016,7 @@ namespace SolventiusHarness.UI
             List<ToolRun> run;
             lock (_run)
             {
-                run = _run.Count > 0 ? _run.ToList() : _lastRun;
+                run = _run.Count > 0 ? _run.Select(r => r.Snapshot()).ToList() : _lastRun;
             }
             if (run.Count == 0)
             {
@@ -943,14 +1045,20 @@ namespace SolventiusHarness.UI
         {
             if (_editor is null)
             {
-                Write(() => Console.Out.Write("\e[2J\e[3J\e[H"));
+                if (_interactive)
+                {
+                    Write(() => Console.Out.Write("\e[2J\e[3J\e[H"));
+                }
                 return;
             }
             _editor.Print(() =>
             {
                 _transcript.Clear();
                 _lastWasTool = false;
-                Console.Out.Write("\e[2J\e[3J\e[H");
+                if (_interactive)
+                {
+                    Console.Out.Write("\e[2J\e[3J\e[H");
+                }
             });
         }
 
@@ -958,7 +1066,7 @@ namespace SolventiusHarness.UI
         {
             Write(() =>
             {
-                _console.Write(new Markup($"[{UiTheme.SystemMessage}]Info: {Markup.Escape(message)}[/]\n"));
+                _console.Write(new Markup($"[{UiTheme.SystemMessage}]Info: {SafeMarkup(message)}[/]\n"));
                 _console.WriteLine();
             });
             Busy(_busyLabel);
@@ -968,8 +1076,24 @@ namespace SolventiusHarness.UI
         {
             Write(() =>
             {
-                string url = new Uri(fullPath).AbsoluteUri.Replace("[", "%5B").Replace("]", "%5D");
-                _console.Write(new Markup($"[{UiTheme.SystemMessage}]Image: [/][{UiTheme.Link} underline link={url}]{Markup.Escape(fullPath)}[/]\n"));
+                var safePath = SafeMarkup(fullPath);
+                Uri? uri = null;
+                try
+                {
+                    Uri.TryCreate(Path.GetFullPath(fullPath), UriKind.Absolute, out uri);
+                }
+                catch (Exception e) when (e is ArgumentException or PathTooLongException or NotSupportedException)
+                {
+                }
+                if (uri is not null)
+                {
+                    string url = uri.AbsoluteUri.Replace("[", "%5B").Replace("]", "%5D");
+                    _console.Write(new Markup($"[{UiTheme.SystemMessage}]Image: [/][{UiTheme.Link} underline link={url}]{safePath}[/]\n"));
+                }
+                else
+                {
+                    _console.Write(new Markup($"[{UiTheme.SystemMessage}]Image: [/]{safePath}\n"));
+                }
                 _console.WriteLine();
             });
             Busy(_busyLabel);
@@ -993,38 +1117,38 @@ namespace SolventiusHarness.UI
             switch (block)
             {
                 case ReportNote note:
-                    _console.Write(new Markup($"[{UiTheme.SystemMessage}]{Markup.Escape(note.Text)}[/]\n"));
+                    _console.Write(new Markup($"[{UiTheme.SystemMessage}]{SafeMarkup(note.Text)}[/]\n"));
                     break;
                 case ReportTable table:
                     var grid = new Table().Border(TableBorder.Rounded).BorderStyle(new Style(UiTheme.ReportBorder));
                     if (table.Title is { } title)
                     {
-                        grid.Title = new TableTitle(title, new Style(Color.Grey));
+                        grid.Title = new TableTitle(SafeMarkup(title), new Style(Color.Grey));
                     }
                     for (var i = 0; i < table.Headers.Count; i++)
                     {
-                        var column = new TableColumn(new Markup($"[{UiTheme.ReportHeader}]{Markup.Escape(table.Headers[i])}[/]"));
+                        var column = new TableColumn(new Markup($"[{UiTheme.ReportHeader}]{SafeMarkup(table.Headers[i])}[/]"));
                         grid.AddColumn(table.RightColumns.Contains(i) ? column.RightAligned() : column);
                     }
                     foreach (var row in table.Rows)
                     {
                         grid.AddRow(row.Select((cell, i) => new Markup(i == 0 && table.CodeFirstColumn
-                            ? $"[{UiTheme.InlineCode}]{Markup.Escape(cell)}[/]"
-                            : Markup.Escape(cell))).ToArray<Spectre.Console.Rendering.IRenderable>());
+                            ? $"[{UiTheme.InlineCode}]{SafeMarkup(cell)}[/]"
+                            : SafeMarkup(cell))).ToArray<Spectre.Console.Rendering.IRenderable>());
                     }
                     _console.Write(grid);
                     break;
                 case ReportItems items:
                     if (items.Title is { } heading)
                     {
-                        _console.Write(new Rule($"[{UiTheme.ReportHeader}]{Markup.Escape(heading)}[/]").LeftJustified().RuleStyle(UiTheme.InputRule));
+                        _console.Write(new Rule($"[{UiTheme.ReportHeader}]{SafeMarkup(heading)}[/]").LeftJustified().RuleStyle(UiTheme.InputRule));
                     }
                     foreach (var item in items.Items)
                     {
-                        var badge = item.Badge is { } mark ? $" [{UiTheme.ReportBadge}]· {Markup.Escape(mark)}[/]" : "";
-                        _console.Write(new Panel(new Markup(Markup.Escape(item.Text)))
+                        var badge = item.Badge is { } mark ? $" [{UiTheme.ReportBadge}]· {SafeMarkup(mark)}[/]" : "";
+                        _console.Write(new Panel(new Markup(SafeMarkup(item.Text)))
                         {
-                            Header = new PanelHeader($"[{UiTheme.InlineCode}]{Markup.Escape(item.Name)}[/]{badge}"),
+                            Header = new PanelHeader($"[{UiTheme.InlineCode}]{SafeMarkup(item.Name)}[/]{badge}"),
                             Border = UiTheme.PanelBorder,
                             BorderStyle = new Style(UiTheme.ReportBorder),
                             Expand = true
@@ -1038,7 +1162,7 @@ namespace SolventiusHarness.UI
         {
             Write(() =>
             {
-                _console.Write(new Markup($"[{UiTheme.WarningLabel}]Warning:[/] {Markup.Escape(message)}\n"));
+                _console.Write(new Markup($"[{UiTheme.WarningLabel}]Warning:[/] {SafeMarkup(message)}\n"));
                 _console.WriteLine();
             });
             Busy(_busyLabel);
@@ -1048,7 +1172,7 @@ namespace SolventiusHarness.UI
         {
             Write(() =>
             {
-                _console.Write(new Markup($"[{UiTheme.ErrorLabel}]Error:[/] {Markup.Escape(message)}\n"));
+                _console.Write(new Markup($"[{UiTheme.ErrorLabel}]Error:[/] {SafeMarkup(message)}\n"));
                 _console.WriteLine();
             });
             Busy(_busyLabel);
@@ -1062,7 +1186,7 @@ namespace SolventiusHarness.UI
                 Risk.Write => (UiTheme.ConfirmWrite, "write"),
                 _ => (UiTheme.ConfirmReadOnly, "read-only")
             };
-            var panel = new Panel(new Markup(Markup.Escape(description)))
+            var panel = new Panel(new Markup(SafeMarkup(description)))
             {
                 Header = new PanelHeader($"[{color}]confirm · {kind}[/]"),
                 Border = UiTheme.PanelBorder,
@@ -1072,10 +1196,14 @@ namespace SolventiusHarness.UI
             ConfirmAnswer answer;
             if (_editor is null)
             {
-                BeforeOutput(tool: true);
-                _console.Write(panel);
-                _console.Write(new Markup($"[{color}]Allow?[/] [{UiTheme.StatsLine}]{Markup.Escape(ConfirmAnswers.Choices)}[/] "));
-                answer = ConfirmAnswers.Parse(Console.ReadLine());
+                ct.ThrowIfCancellationRequested();
+                lock (_consoleLock)
+                {
+                    BeforeOutput(tool: true);
+                    _console.Write(panel);
+                    _console.Write(new Markup($"[{color}]Allow?[/] [{UiTheme.StatsLine}]{Markup.Escape(ConfirmAnswers.Choices)}[/] "));
+                }
+                answer = ConfirmAnswers.Parse(await Task.Run(Console.ReadLine, ct).WaitAsync(ct));
             }
             else
             {
@@ -1096,7 +1224,7 @@ namespace SolventiusHarness.UI
 
         public async Task<string?> AskAsync(string question, CancellationToken ct)
         {
-            var panel = new Panel(new Markup(Markup.Escape(question)))
+            var panel = new Panel(new Markup(SafeMarkup(question)))
             {
                 Header = new PanelHeader($"[{UiTheme.ConfirmReadOnly}]question[/]"),
                 Border = UiTheme.PanelBorder,
@@ -1106,10 +1234,14 @@ namespace SolventiusHarness.UI
             string? answer;
             if (_editor is null)
             {
-                BeforeOutput(tool: true);
-                _console.Write(panel);
-                _console.Write(new Markup($"[{UiTheme.ConfirmReadOnly}]>[/] "));
-                answer = Console.ReadLine();
+                ct.ThrowIfCancellationRequested();
+                lock (_consoleLock)
+                {
+                    BeforeOutput(tool: true);
+                    _console.Write(panel);
+                    _console.Write(new Markup($"[{UiTheme.ConfirmReadOnly}]>[/] "));
+                }
+                answer = await Task.Run(Console.ReadLine, ct).WaitAsync(ct);
             }
             else
             {
@@ -1118,7 +1250,7 @@ namespace SolventiusHarness.UI
                 _editor.SetBusy(null);
                 answer = await _editor.ReadAnswerAsync(ct);
                 var shown = string.IsNullOrWhiteSpace(answer) ? "skipped" : answer;
-                Write(() => _console.Write(new Markup($"  [{UiTheme.Rule}]└[/] [{UiTheme.ToolOk}]{Markup.Escape(shown)}[/]\n")), tool: true);
+                Write(() => _console.Write(new Markup($"  [{UiTheme.Rule}]└[/] [{UiTheme.ToolOk}]{SafeMarkup(shown)}[/]\n")), tool: true);
             }
             Busy(_busyLabel);
             return answer;
@@ -1137,8 +1269,8 @@ namespace SolventiusHarness.UI
             var shown = ChoiceText(answer, options);
             Write(() =>
             {
-                _console.Write(new Markup($"[{UiTheme.Question}]?[/] {Markup.Escape(question.Replace("\n", " "))}\n"));
-                _console.Write(new Markup($"  [{UiTheme.Rule}]└[/] [{UiTheme.ToolOk}]{Markup.Escape(shown)}[/]\n"));
+                _console.Write(new Markup($"[{UiTheme.Question}]?[/] {SafeMarkup(question.Replace("\n", " "))}\n"));
+                _console.Write(new Markup($"  [{UiTheme.Rule}]└[/] [{UiTheme.ToolOk}]{SafeMarkup(shown)}[/]\n"));
             }, tool: true);
             Busy(_busyLabel);
             return answer;
@@ -1164,7 +1296,7 @@ namespace SolventiusHarness.UI
 
         public async Task<string?> AskSecretAsync(string question, CancellationToken ct)
         {
-            var panel = new Panel(new Markup(Markup.Escape(question)))
+            var panel = new Panel(new Markup(SafeMarkup(question)))
             {
                 Header = new PanelHeader($"[{UiTheme.ConfirmReadOnly}]secret[/]"),
                 Border = UiTheme.PanelBorder,
@@ -1174,10 +1306,14 @@ namespace SolventiusHarness.UI
             string? answer;
             if (_editor is null)
             {
-                BeforeOutput(tool: true);
-                _console.Write(panel);
-                _console.Write(new Markup($"[{UiTheme.ConfirmReadOnly}]>[/] "));
-                answer = ConsoleSecret.Read();
+                ct.ThrowIfCancellationRequested();
+                lock (_consoleLock)
+                {
+                    BeforeOutput(tool: true);
+                    _console.Write(panel);
+                    _console.Write(new Markup($"[{UiTheme.ConfirmReadOnly}]>[/] "));
+                }
+                answer = await Task.Run(() => ConsoleSecret.Read(ct), ct).WaitAsync(ct);
             }
             else
             {
@@ -1250,6 +1386,7 @@ namespace SolventiusHarness.UI
 
         private void Busy(string label)
         {
+            label = TerminalText.Visible(label).Replace('\r', ' ').Replace('\n', ' ').Trim();
             _busyLabel = label;
             if (!_stats.InTurn)
             {
@@ -1261,7 +1398,10 @@ namespace SolventiusHarness.UI
             }
             else
             {
-                _spinner?.Start(label);
+                lock (_consoleLock)
+                {
+                    _spinner?.Start(label);
+                }
             }
         }
 
@@ -1277,26 +1417,38 @@ namespace SolventiusHarness.UI
 
         private string? ReadUserMessage(SessionMode mode, string? target)
         {
-            _console.Write(new Rule().RuleStyle(UiTheme.InputRule));
-            var targetMarkup = target is null ? "" : $" [{UiTheme.SystemMessage}]· {Markup.Escape(target)}[/]";
-            _console.Write(new Markup($"{ModeMarkup(mode)}{targetMarkup} [{UiTheme.Prompt}]>> [/]"));
-            Console.Write(UiTheme.UserInput);
+            lock (_consoleLock)
+            {
+                _console.Write(new Rule().RuleStyle(UiTheme.InputRule));
+                var targetMarkup = target is null ? "" : $" [{UiTheme.SystemMessage}]· {SafeMarkup(target)}[/]";
+                _console.Write(new Markup($"{ModeMarkup(mode)}{targetMarkup} [{UiTheme.Prompt}]>> [/]"));
+                if (_interactive)
+                {
+                    Console.Write(UiTheme.UserInput);
+                }
+            }
             var line = Console.ReadLine();
             if (line != null)
             {
                 line = ReadPastedLines(line);
             }
-            Console.Write("\e[0m");
-            if (line is null)
+            lock (_consoleLock)
             {
-                return InputClosed();
-            }
+                if (_interactive)
+                {
+                    Console.Write("\e[0m");
+                }
+                if (line is null)
+                {
+                    return InputClosed();
+                }
 
-            _inputClosedOnce = false;
-            if (!string.IsNullOrWhiteSpace(line))
-            {
-                _console.Write(new Rule().RuleStyle(UiTheme.InputRule));
-                _console.WriteLine();
+                _inputClosedOnce = false;
+                if (!string.IsNullOrWhiteSpace(line))
+                {
+                    _console.Write(new Rule().RuleStyle(UiTheme.InputRule));
+                    _console.WriteLine();
+                }
             }
             return line;
         }
@@ -1313,10 +1465,10 @@ namespace SolventiusHarness.UI
             if (!string.IsNullOrWhiteSpace(line))
             {
                 var mode = _editorOptions!.Mode();
-                var targetMarkup = target is null ? "" : $" [{UiTheme.SystemMessage}]· {Markup.Escape(target)}[/]";
+                var targetMarkup = target is null ? "" : $" [{UiTheme.SystemMessage}]· {SafeMarkup(target)}[/]";
                 var prefix = $"{mode} {(target is null ? "" : $"· {target} ")}>> ";
                 var indent = "\n" + new string(' ', prefix.Length);
-                var text = Markup.Escape(FileAttachments.Shorten(line)).Replace("\n", indent);
+                var text = SafeMarkup(FileAttachments.Shorten(line)).Replace("\n", indent);
                 Write(() =>
                 {
                     _console.Write(new Rule().RuleStyle(UiTheme.InputRule));

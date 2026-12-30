@@ -397,4 +397,24 @@ public class UntrustedInputTests : IDisposable
             Directory.Delete(userSkills, true);
         }
     }
+
+    [Fact]
+    public async Task Read_only_hint_from_mcp_server_still_asks_when_untrusted_unless_read_only_setting_is_on()
+    {
+        _ws.Session.SetSessionMode(SessionMode.Auto);
+        _ws.Session.MarkUntrusted("web_fetch");
+        var manager = new Mcp.McpManager(new UserSettings());
+        var hinted = new Mcp.McpTool(manager, "unity", FakeMcpServer.Tool("read_scene", readOnly: true), readOnlySetting: false);
+        var configured = new Mcp.McpTool(manager, "unity", FakeMcpServer.Tool("read_scene", readOnly: true), readOnlySetting: true);
+
+        var uiHinted = new FakeUi { ConfirmAnswer = false };
+        var (okHinted, _) = await Resolve(Approval(_ws.Session, uiHinted), hinted, new { });
+        Assert.False(okHinted);
+        Assert.Single(uiHinted.Confirms);
+
+        var uiConfigured = new FakeUi { ConfirmAnswer = false };
+        var (okConfigured, _) = await Resolve(Approval(_ws.Session, uiConfigured), configured, new { });
+        Assert.True(okConfigured);
+        Assert.Empty(uiConfigured.Confirms);
+    }
 }

@@ -68,47 +68,54 @@ public class EditFile : ITool
             return $"error: file is missing at {relPath}";
         }
 
-        var bytes = await File.ReadAllBytesAsync(path, ct);
-
-        if (Documents.PlainTextReader.DecodeExact(bytes) is not (string text, byte[] bom, Encoding encoding))
+        try
         {
-            return $"error: {relPath} is not UTF-8 and has no byte order mark (for example Windows-1252). edit_file would damage its other characters, so nothing was changed. Tell the user.";
+            var bytes = await File.ReadAllBytesAsync(path, ct);
+
+            if (Documents.PlainTextReader.DecodeExact(bytes) is not (string text, byte[] bom, Encoding encoding))
+            {
+                return $"error: {relPath} is not UTF-8 and has no byte order mark (for example Windows-1252). edit_file would damage its other characters, so nothing was changed. Tell the user.";
+            }
+            var hasCrlf = text.Contains("\r\n");
+
+            text = text.Replace("\r\n", "\n");
+            oldString = oldString.Replace("\r\n", "\n");
+            newString = newString.Replace("\r\n", "\n");
+
+            int count = 0;
+            int textPos = text.IndexOf(oldString, 0, StringComparison.Ordinal);
+            int firstPos = textPos;
+            while (textPos != -1)
+            {
+                count++;
+                textPos = text.IndexOf(oldString, textPos + 1, StringComparison.Ordinal);
+            }
+
+            if (count == 0)
+            {
+                return $"error: old_string not found in {relPath}. Re-read the file and copy the text exactly.";
+            }
+
+            if (count > 1)
+            {
+                return $"error: old_string matches {count} times in {relPath}. Include more surrounding lines.";
+            }
+
+            text = text[..firstPos] + newString + text[(firstPos + oldString.Length)..];
+
+            if (hasCrlf)
+            {
+                text = text.Replace("\n", "\r\n");
+            }
+
+            await File.WriteAllBytesAsync(path, [.. bom, .. encoding.GetBytes(text)], ct);
+
+            return context.WithSkillNote($"ok: replaced {ToolContext.GetLines(oldString).Count} lines with {ToolContext.GetLines(newString).Count} lines in {relPath}", path);
         }
-        var hasCrlf = text.Contains("\r\n");
-
-        text = text.Replace("\r\n", "\n");
-        oldString = oldString.Replace("\r\n", "\n");
-        newString = newString.Replace("\r\n", "\n");
-
-        int count = 0;
-        int textPos = text.IndexOf(oldString, 0, StringComparison.Ordinal);
-        int firstPos = textPos;
-        while (textPos != -1)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            count++;
-            textPos = text.IndexOf(oldString, textPos + 1, StringComparison.Ordinal);
+            return $"error: {e.Message}";
         }
-
-        if (count == 0)
-        {
-            return $"error: old_string not found in {relPath}. Re-read the file and copy the text exactly.";
-        }
-
-        if (count > 1)
-        {
-            return $"error: old_string matches {count} times in {relPath}. Include more surrounding lines.";
-        }
-
-        text = text[..firstPos] + newString + text[(firstPos + oldString.Length)..];
-
-        if (hasCrlf)
-        {
-            text = text.Replace("\n", "\r\n");
-        }
-
-        await File.WriteAllBytesAsync(path, [.. bom, .. encoding.GetBytes(text)], ct);
-
-        return context.WithSkillNote($"ok: replaced {oldString.Count(c => c == '\n') + 1} lines with {newString.Count(c => c == '\n') + 1} lines in {relPath}", path);
     }
 
     public string? Describe(Dictionary<string, JsonElement> args, ToolContext context)

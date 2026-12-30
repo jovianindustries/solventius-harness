@@ -61,24 +61,31 @@ public class DeleteFileOrFolder : ITool
             return "error: cannot delete the workspace root or a folder that contains it";
         }
 
-        if (File.Exists(path))
+        try
         {
-            File.Delete(path);
-            return context.WithSkillNote($"ok: file deleted at {relPath}", path);
-        }
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+                return context.WithSkillNote($"ok: file deleted at {relPath}", path);
+            }
 
-        if (Directory.Exists(path))
+            if (Directory.Exists(path))
+            {
+                if (!recursive && (Directory.GetDirectories(path).Length > 0 || Directory.GetFiles(path).Length > 0))
+                {
+                    return $"error: folder is not empty, set recursive: true before calling directory delete";
+                }
+                if (recursive && HoldsProtectedEntry(path, context))
+                {
+                    return "error: the folder holds a path that file tools may not delete (blocked by .solv/.ignore, the block list itself, or a .git folder). Tell the user and let them delete it.";
+                }
+                Directory.Delete(path, recursive);
+                return context.WithSkillNote($"ok: directory deleted at {relPath}", path);
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            if (!recursive && (Directory.GetDirectories(path).Length > 0 || Directory.GetFiles(path).Length > 0))
-            {
-                return $"error: folder is not empty, set recursive: true before calling directory delete";
-            }
-            if (recursive && HoldsProtectedEntry(path, context))
-            {
-                return "error: the folder holds a path that file tools may not delete (blocked by .solv/.ignore, the block list itself, or a .git folder). Tell the user and let them delete it.";
-            }
-            Directory.Delete(path, recursive);
-            return context.WithSkillNote($"ok: directory deleted at {relPath}", path);
+            return $"error: {e.Message}";
         }
 
         return $"error: Path {relPath} does not exist";
@@ -101,7 +108,14 @@ public class DeleteFileOrFolder : ITool
 
         if (File.Exists(path))
         {
-            return $"delete file {relPath} ({FormatSize(new FileInfo(path).Length)})";
+            try
+            {
+                return $"delete file {relPath} ({FormatSize(new FileInfo(path).Length)})";
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                return $"delete file {relPath}";
+            }
         }
 
         if (!Directory.Exists(path))
@@ -150,8 +164,10 @@ public class DeleteFileOrFolder : ITool
         bool checkRules = ignores is { Blocked.Count: > 0 };
         return new DirectoryInfo(folder).EnumerateFileSystemInfos("*", options)
             .Any(entry => WorkspaceIgnores.IsControlFile(root, entry.FullName)
+                || context.IsProtectedConfig(entry.FullName)
                 || context.RefuseGitWrite(entry.FullName) != null
-                || (checkRules && ignores!.IsBlocked(Path.GetRelativePath(root, entry.FullName).Replace('\\', '/'), entry is DirectoryInfo)));
+                || (checkRules && entry.FullName.StartsWith(Path.EndsInDirectorySeparator(root) ? root : root + Path.DirectorySeparatorChar, ToolContext.PathComparison)
+                    && ignores!.IsBlocked(Path.GetRelativePath(root, entry.FullName).Replace('\\', '/'), entry is DirectoryInfo)));
     }
 
     private static string FormatSize(long bytes)

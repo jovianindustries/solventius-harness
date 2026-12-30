@@ -119,4 +119,30 @@ public class McpClientTests
         Assert.Equal(-32601, (int)roots["error"]!["code"]!);
         Assert.Equal("\"r1\"", roots["id"]!.ToJsonString());
     }
+
+    [Fact]
+    public async Task Repeated_next_cursor_stops_pagination()
+    {
+        int calls = 0;
+        var transport = new FakeMcpTransport(m => JsonRpc.Text(m["method"]) switch
+        {
+            "initialize" => new JsonObject { ["result"] = new JsonObject { ["protocolVersion"] = "2025-03-26" } },
+            "tools/list" => new JsonObject
+            {
+                ["result"] = new JsonObject
+                {
+                    ["tools"] = new JsonArray((JsonNode)FakeMcpServer.Tool($"t{++calls}")),
+                    ["nextCursor"] = "same"
+                }
+            },
+            _ => null
+        });
+        var client = new McpClient(transport, TimeSpan.FromSeconds(5));
+        await client.InitializeAsync(Ct);
+
+        var tools = await client.ListToolsAsync(Ct);
+
+        Assert.Equal(2, calls);
+        Assert.Equal(2, tools.Count);
+    }
 }

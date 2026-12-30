@@ -390,4 +390,22 @@ public sealed class WebRestartArgumentsTests
         var args = Restart.Arguments(WebModule.WithWebArgument([], webRunning: true), "abc");
         Assert.Equal(["--web", "--resume", "abc"], args);
     }
+
+    [Fact]
+    public void Unsafe_session_ids_with_path_separators_are_rejected()
+    {
+        var json = """{"id":"../escape","pid":1,"started":"2026-01-01T00:00:00Z","workspace":"D:/w","url":"http://localhost:8787/w/","hidden":true}""";
+
+        Assert.Null(SessionRegistry.FromJson(json));
+        Assert.False(SessionRegistry.IsSafeId("../escape"));
+        Assert.True(SessionRegistry.IsSafeId("abcde"));
+    }
+
+    [Fact]
+    public async Task Kill_without_an_id_returns_exit_code_1_early()
+    {
+        var code = await WebSessions.RunEarlyAsync([WebSessions.KillArgument]);
+
+        Assert.Equal(1, code);
+    }
 }

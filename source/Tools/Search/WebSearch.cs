@@ -58,6 +58,10 @@ public class WebSearch() : ITool
         {
             return error;
         }
+        if (string.IsNullOrWhiteSpace(query))
+        {
+            return "error: query must not be empty";
+        }
         max = Math.Clamp(max, 1, 10);
 
         SearchProviderData? searchProviderData = ActiveProvider(context.Settings);

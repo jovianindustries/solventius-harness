@@ -15,19 +15,46 @@ function looksLikePath(s) {
   return /[\\/]/.test(s) || new RegExp("\\.(" + fileTypes + ")$", "i").test(s);
 }
 
+function formatEmphasis(s) {
+  return s.replace(/\*\*\*([^*\n]+)\*\*\*/g, "<strong><em>$1</em></strong>")
+          .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
+          .replace(/(^|[^\w])__([^_\n]+)__(?!\w)/g, "$1<strong>$2</strong>")
+          .replace(/(^|[^*\w])\*([^*\n]+)\*(?!\w)/g, "$1<em>$2</em>")
+          .replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
+}
+
+function splitBareUrl(raw) {
+  let url = raw, tail = "";
+  while (true) {
+    const ent = url.match(/(?:&gt;|&lt;|&quot;|&#39;)$/);
+    if (ent) { tail = ent[0] + tail; url = url.slice(0, -ent[0].length); continue; }
+    const punct = url.match(/[.,;:!?)\]'"]$/);
+    if (punct) { tail = punct[0] + tail; url = url.slice(0, -1); continue; }
+    break;
+  }
+  return [url, tail];
+}
+
 function inline(s) {
   const keep = [];
-  const stash = html => { keep.push(html); return "\u0000" + (keep.length - 1) + "\u0000"; };
-  s = s.replace(/`([^`\n]+)`/g, (_, c) => stash(looksLikePath(c) ? fileLink(c, "<code>" + c + "</code>") : "<code>" + c + "</code>"))
-       .replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/g, (_, t, u) => stash(link(u, t)))
-       .replace(/\[([^\]\n]+)\]\((file:[^)\s]+|[^)\s:]+\.[A-Za-z0-9]{1,10}(?:#[^)\s]*)?)\)/g, (_, t, u) => stash(fileLink(u, t)))
-       .replace(/\bhttps?:\/\/[^\s<]*[^\s<.,;:!?)\]'"]/g, u => stash(link(u, u)))
-       .replace(/\bfile:\/\/[^\s<]*[^\s<.,;:!?)\]'"]/g, u => stash(fileLink(u, u)));
-  s = s.replace(/\*\*\*([^*\n]+)\*\*\*/g, "<strong><em>$1</em></strong>")
-       .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
-       .replace(/(^|[^\w])__([^_\n]+)__(?!\w)/g, "$1<strong>$2</strong>")
-       .replace(/(^|[^*\w])\*([^*\n]+)\*(?!\w)/g, "$1<em>$2</em>")
-       .replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
+  const plain = [];
+  const stash = (html, plainHtml) => { keep.push(html); plain.push(plainHtml === undefined ? html : plainHtml); return "\u0000" + (keep.length - 1) + "\u0000"; };
+  const stripNestedLinks = t => t.replace(/\u0000(\d+)\u0000/g, (_, i) => plain[+i]);
+  s = s.replace(/`([^`\n]+)`/g, (_, c) => {
+    const codeHtml = "<code>" + c + "</code>";
+    return stash(looksLikePath(c) ? fileLink(c, codeHtml) : codeHtml, codeHtml);
+  })
+       .replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s\u0000]+)\)/g, (_, t, u) => stash(link(u, formatEmphasis(stripNestedLinks(t)))))
+       .replace(/\[([^\]\n]+)\]\((file:[^)\s\u0000]+|[^)\s:\u0000]+\.[A-Za-z0-9]{1,10}(?:#[^)\s\u0000]*)?)\)/g, (_, t, u) => stash(fileLink(u, formatEmphasis(stripNestedLinks(t)))))
+       .replace(/\bhttps?:\/\/[^\s<\u0000]+/g, raw => {
+         const [u, tail] = splitBareUrl(raw);
+         return u.length > 8 ? stash(link(u, u)) + tail : raw;
+       })
+       .replace(/\bfile:\/\/[^\s<\u0000]+/g, raw => {
+         const [u, tail] = splitBareUrl(raw);
+         return u.length > 7 ? stash(fileLink(u, u)) + tail : raw;
+       });
+  s = formatEmphasis(s);
   for (let pass = 0; pass < 4 && s.includes("\u0000"); pass++) s = s.replace(/\u0000(\d+)\u0000/g, (_, i) => keep[+i]);
   return s;
 }
@@ -100,7 +127,7 @@ const lexers = {
     String.raw`\$[\w:]+|\b[A-Z][a-z]+-[A-Z]\w*\b|(?<=\s)-[A-Za-z]\w*`),
   json: lexer(String.raw`\/\/[^\n]*`, String.raw`"(?:\\.|[^"\\\n])*"`, words("true false null"), null),
   yaml: lexer(String.raw`(?<![\w"'])#[^\n]*`, String.raw`"(?:\\.|[^"\\\n])*"|'[^'\n]*'`, words("true false null yes no on off"),
-    String.raw`^[ \t-]*[\w.-]+(?=\s*[:=])|^\s*\[[^\]\n]+\]`),
+    String.raw`^[ \t]*(?:-[ \t]+)?[\w][\w.-]*(?=\s*[:=])|^\s*\[[^\]\n]+\]`),
   xml: lexer(String.raw`<!--[\s\S]*?(?:-->|$)`, String.raw`"[^"\n]*"|'[^'\n]*'`, null, String.raw`<\/?[\w:.-]+|\/?>`),
   css: lexer(String.raw`\/\*[\s\S]*?(?:\*\/|$)`, String.raw`"[^"\n]*"|'[^'\n]*'`, null, String.raw`[\w-]+(?=\s*:)|#[0-9a-fA-F]{3,8}\b`),
   sql: lexer(String.raw`--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)`, String.raw`'(?:''|[^'])*'`,
@@ -172,10 +199,13 @@ function editView(path, language, diff) {
 }
 
 function createView(path, language, content) {
-  const lines = content.replace(/\r\n/g, "\n").split("\n");
-  const shown = highlight(lines.slice(0, 60).join("\n"), language);
-  if (lines.length > 60) shown.push('<span class="hc">… ' + (lines.length - 60) + " more lines</span>");
-  return codeBox(escapeHtml(path) + " · " + lines.length + (lines.length === 1 ? " line" : " lines"), shown.join("\n"));
+  const normalized = content.replace(/\r\n/g, "\n");
+  const lines = normalized.split("\n");
+  const all = highlight(normalized, language);
+  const body = all.length > 60
+    ? all.slice(0, 60).join("\n") + '\n<button class="more" type="button" data-full="' + escapeHtml(all.join("\n")) + '">… ' + (all.length - 60) + " more lines</button>"
+    : all.join("\n");
+  return codeBox(escapeHtml(path) + " · " + lines.length + (lines.length === 1 ? " line" : " lines"), body);
 }
 
 function node(html) { const t = document.createElement("template"); t.innerHTML = html; return t.content.firstChild; }
@@ -191,7 +221,9 @@ function blocks(lines) {
     if ((m = line.match(/^\s*(`{3,}|~{3,})\s*([^\s`]*)/))) {
       flush();
       const body = [];
-      for (i++; i < lines.length && !lines[i].trim().startsWith(m[1]); i++) body.push(lines[i]);
+      const fenceCh = m[1][0], fenceLen = m[1].length;
+      const isClose = l => { const t = l.trim(); return t.length >= fenceLen && [...t].every(c => c === fenceCh); };
+      for (i++; i < lines.length && !isClose(lines[i]); i++) body.push(lines[i]);
       out.push(code(unescapeHtml(m[2]), unescapeHtml(body.join("\n"))));
       continue;
     }
@@ -233,7 +265,7 @@ function blocks(lines) {
 }
 
 function markdown(text) {
-  return blocks(escapeHtml(text.replace(/\r\n/g, "\n")).split("\n"));
+  return blocks(escapeHtml(text.replace(/\u0000/g, "").replace(/\r\n/g, "\n")).split("\n"));
 }
 
 function copyText(text, host) {

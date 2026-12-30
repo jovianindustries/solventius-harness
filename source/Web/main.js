@@ -1,6 +1,8 @@
 "use strict";
 $("form").onsubmit = ev => { ev.preventDefault(); send(); };
 input.addEventListener("input", () => { resize(); complete(); });
+input.addEventListener("click", () => { if (menu.items.length && input.selectionStart < menu.start) hideMenu(); });
+input.addEventListener("keyup", ev => { if (menu.items.length && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(ev.key) && input.selectionStart < menu.start) hideMenu(); });
 input.addEventListener("blur", () => { hideMenu(); hideKeys(); });
 input.addEventListener("keydown", ev => {
   if ($("keys").classList.contains("on")) {
@@ -20,8 +22,12 @@ input.addEventListener("keydown", ev => {
   if (ev.key === "Escape" && busySince) { ev.preventDefault(); escapeStop(); }
 });
 let escTimer = 0;
+function clearEscapeStop() {
+  if (escTimer) { clearTimeout(escTimer); escTimer = 0; }
+  $("escTip").classList.remove("on");
+}
 function escapeStop() {
-  if (escTimer) { clearTimeout(escTimer); escTimer = 0; $("escTip").classList.remove("on"); post("stop"); return; }
+  if (escTimer) { clearEscapeStop(); post("stop"); return; }
   $("escTip").classList.add("on");
   escTimer = setTimeout(() => { escTimer = 0; $("escTip").classList.remove("on"); }, 2500);
 }
@@ -79,8 +85,8 @@ log.addEventListener("click", ev => {
   if (more) { more.closest("code").innerHTML = more.dataset.full; return; }
   copyClick(ev);
 });
-$("model").onchange = ev => { if (ev.target.value) post("input", { text: "/model " + ev.target.value }); };
-$("mode").onchange = ev => post("input", { text: "/session-mode " + ev.target.value });
+$("model").onchange = async ev => { if (ev.target.value && !(await post("input", { text: "/model " + ev.target.value }))) loadState(); };
+$("mode").onchange = async ev => { if (!(await post("input", { text: "/session-mode " + ev.target.value }))) loadState(); };
 
 loadState();
 connect();

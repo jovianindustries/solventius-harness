@@ -477,6 +477,33 @@ public class LoggerTests : IDisposable
         Assert.DoesNotContain(key, transcript);
     }
 
+    [Fact]
+    public void AgentLog_creates_unique_files_and_sanitizes_session_id()
+    {
+        var now = new DateTime(2026, 6, 1, 12, 0, 0);
+        using var first = Logger.AgentLog.Open(Folder, "../bad/id", 1, "first", now);
+        using var second = Logger.AgentLog.Open(Folder, "../bad/id", 1, "second", now);
+
+        Assert.NotNull(first);
+        Assert.NotNull(second);
+        Assert.NotEqual(first!.Path, second!.Path);
+        Assert.Equal(Path.GetFullPath(Folder), Path.GetDirectoryName(first.Path));
+        Assert.Equal(Path.GetFullPath(Folder), Path.GetDirectoryName(second.Path));
+    }
+
+    [Fact]
+    public void AgentLog_RemoveOlderThan_skips_currently_open_log()
+    {
+        var old = DateTime.UtcNow.AddDays(-10);
+        using var active = Logger.AgentLog.Open(Folder, "abcd1234", 1, "running", old);
+        Assert.NotNull(active);
+        File.SetLastWriteTimeUtc(active!.Path, old);
+
+        Logger.AgentLog.RemoveOlderThan(Folder, days: 1);
+
+        Assert.True(File.Exists(active.Path));
+    }
+
     private sealed class LeakingTool(string key) : ITool
     {
         public Risk Risk => Risk.ReadOnly;

@@ -14,7 +14,7 @@ public static class TextWidth
         {
             return TabWidth;
         }
-        if (value < 32 || value == 0x7F)
+        if (Rune.IsControl(rune))
         {
             return 0;
         }
@@ -34,7 +34,31 @@ public static class TextWidth
     public static int Of(string text)
     {
         int width = 0;
-        foreach (var rune in text.EnumerateRunes())
+        var elements = StringInfo.GetTextElementEnumerator(text);
+        while (elements.MoveNext())
+        {
+            width += ElementWidth(elements.GetTextElement());
+        }
+        return width;
+    }
+
+    private static int ElementWidth(string element)
+    {
+        if (element.Contains('\u200D'))
+        {
+            int max = 0;
+            foreach (var rune in element.EnumerateRunes())
+            {
+                int w = Of(rune);
+                if (w > max)
+                {
+                    max = w;
+                }
+            }
+            return max;
+        }
+        int width = 0;
+        foreach (var rune in element.EnumerateRunes())
         {
             width += Of(rune);
         }
@@ -43,15 +67,31 @@ public static class TextWidth
 
     public static string Printable(string text)
     {
-        if (!text.Any(c => c != '\t' && (char.IsControl(c) || c == '\u007F')))
+        if (!text.Any(c => c == '\t' || char.IsControl(c)))
         {
             return text;
         }
-        return string.Concat(text.Where(c => c == '\t' || !(char.IsControl(c) || c == '\u007F')));
+        var clean = new StringBuilder(text.Length);
+        foreach (char c in text)
+        {
+            if (c == '\t')
+            {
+                clean.Append(' ', TabWidth);
+            }
+            else if (!char.IsControl(c))
+            {
+                clean.Append(c);
+            }
+        }
+        return clean.ToString();
     }
 
     public static string Truncate(string text, int maxWidth)
     {
+        if (maxWidth <= 0)
+        {
+            return "";
+        }
         text = Printable(text);
         if (Of(text) <= maxWidth)
         {
@@ -60,14 +100,16 @@ public static class TextWidth
 
         var result = new StringBuilder();
         int width = 0;
-        foreach (var rune in text.EnumerateRunes())
+        var elements = StringInfo.GetTextElementEnumerator(text);
+        while (elements.MoveNext())
         {
-            int w = Of(rune);
+            string element = elements.GetTextElement();
+            int w = ElementWidth(element);
             if (width + w > maxWidth - 1)
             {
                 break;
             }
-            result.Append(rune.ToString());
+            result.Append(element);
             width += w;
         }
         return result.Append('…').ToString();

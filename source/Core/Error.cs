@@ -29,6 +29,7 @@ public record Warning(string Message)
     public static Warning ContextSizeMismatch(string model, int settings, int server) => new($"Model '{model}': context_size {settings} in settings.json differs from the server's {server}; using {settings}.");
     public static Warning SavedModelNotAvailable(string model) => new($"The saved model '{model}' is not available now (server down or model removed); pick one with /model.");
     public static Warning ApiKeyMissing(string? name, string? variable) => new($"Backend '{name}': no API key found{(string.IsNullOrWhiteSpace(variable) ? "" : $" (the environment variable {variable} is not set)")}; requests will be rejected. Add one with /setup or --setup.");
+    public static Warning ApiKeyInvalid(string? name) => new($"Backend '{name}': API key contains invalid HTTP header characters; skipping the Authorization header.");
     public static Warning KeyCommandFailed(string? name, string reason) => new($"Backend '{name}': key_command failed: {reason}.");
     public static Warning UnknownBackendType(string? id, string type, string validTypes) => new($"Backend '{id}' in settings.json has an unknown type '{type}'. Valid types: {validTypes}. Detecting the type instead.");
     public static Warning DefaultModeUnknown(string value, string validModes) => new($"default_session_mode '{value}' in settings.json is not a known mode. Valid modes: {validModes}. Starting in Auto.");

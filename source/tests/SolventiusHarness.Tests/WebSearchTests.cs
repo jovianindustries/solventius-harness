@@ -254,6 +254,22 @@ public class WebSearchTests
         Assert.StartsWith("error:", result);
         Assert.Empty(handler.Requests);
     }
+
+    [Fact]
+    public async Task Malformed_endpoint_null_results_and_blank_query_return_errors_not_exceptions()
+    {
+        var (badUri, _) = await Search(Settings("searXNG", ("searXNG", "localhost:8880")), SearXngJson);
+        Assert.StartsWith("error: invalid search endpoint", badUri);
+
+        var (blank, _) = await Search(Settings("searXNG", ("searXNG", "http://h")), SearXngJson, new { query = "   " });
+        Assert.Equal("error: query must not be empty", blank);
+
+        var (nullsXng, _) = await Search(Settings("searXNG", ("searXNG", "http://h")), """{"results":[null,{"title":"A","url":"http://a","content":"ok"}]}""");
+        Assert.Equal("1. A\n   http://a\n   ok", nullsXng);
+
+        var (nulls4get, _) = await Search(Settings("4get", ("4get", "http://h")), """{"status":"ok","web":[null,{"title":"B","url":"http://b","description":"ok"}]}""");
+        Assert.Equal("1. B\n   http://b\n   ok", nulls4get);
+    }
 }
 
 public class WebSearchConfiguredTests

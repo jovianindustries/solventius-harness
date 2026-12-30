@@ -739,7 +739,7 @@ public abstract class UiStub : UI.IUserInterface
     public void ShowReasoning(string text, bool expanded) { }
     public void ShowToolCall(string name, string arguments) { }
     public void ShowToolResult(string name, string result, ResultView view) { }
-    public void ShowStats(Timings timings, int contextSize) { }
+    public void ShowStats(Timings? timings, int contextSize) { }
     public void ShowTurnMetrics(TurnMetrics metrics) { }
     public void ShowContext(int used, int contextSize) { }
     public void ClearScreen() { }
@@ -841,5 +841,71 @@ public class WebIdleTests
     public void Never_quits_when_not_idle()
     {
         Assert.False(WebModule.ShouldQuitIdle(null, 30, 0, false, Now));
+    }
+
+    [Fact]
+    public async Task Mirror_sets_ReadingInput_on_terminal_read_and_CanWake_in_web_only_mode()
+    {
+        var terminal = new WebUi();
+        var web = new WebUi();
+        var mirror = new MirrorUi(terminal, web, () => null, () => true);
+
+        Assert.True(web.CanWake);
+        Assert.True(mirror.CanWake);
+
+        var mirrorWithTerminal = new MirrorUi(terminal, web, () => null, () => false);
+        Assert.False(mirrorWithTerminal.CanWake);
+
+        var read = mirrorWithTerminal.ReadInputAsync(SessionMode.Auto, TestContext.Current.CancellationToken);
+        Assert.True(web.ReadingInput);
+        terminal.PostInput("hello");
+        Assert.Equal("hello", await read);
+        Assert.False(web.ReadingInput);
+    }
+
+    [Fact]
+    public async Task PostConfirm_and_PostSecret_do_not_hold_lock_while_invoking_handlers()
+    {
+        var ui = new WebUi();
+        var confirmReentered = false;
+        var secretReentered = false;
+        ui.ConfirmHandler = _ =>
+        {
+            ui.ShowInfo("reentered confirm");
+            confirmReentered = true;
+            return true;
+        };
+        ui.SecretHandler = _ =>
+        {
+            ui.ShowInfo("reentered secret");
+            secretReentered = true;
+            return true;
+        };
+
+        var confirmId = ui.ShowConfirm("edit a.txt", Risk.Write);
+        Assert.True(ui.PostConfirm(confirmId, ConfirmAnswer.Yes));
+        Assert.True(confirmReentered);
+
+        var secretId = ui.ShowSecret("api key");
+        Assert.True(ui.PostSecret(secretId, "secret-value"));
+        Assert.True(secretReentered);
+        await Task.CompletedTask;
+    }
+
+    [Fact]
+    public async Task AskAsync_preserves_FIFO_order_of_held_inputs_ahead_of_new_ones()
+    {
+        var ui = new WebUi();
+        ui.PostInput("first-held");
+        ui.PostInput("second-held");
+
+        var ask = ui.AskAsync("question?", TestContext.Current.CancellationToken);
+        ui.PostInput("answer");
+        ui.PostInput("arrived-during-ask");
+
+        Assert.Equal("answer", await ask);
+        Assert.Equal("first-held", await ui.ReadInputAsync(SessionMode.Auto, TestContext.Current.CancellationToken));
+        Assert.Equal("second-held", await ui.ReadInputAsync(SessionMode.Auto, TestContext.Current.CancellationToken));
+        Assert.Equal("arrived-during-ask", await ui.ReadInputAsync(SessionMode.Auto, TestContext.Current.CancellationToken));
     }
 }

@@ -127,4 +127,5 @@ public record Backends
     public int? ContextSize { get; set; }
     public string? CostPage { get; set; }
     public int? DeferToolsAbove { get; set; }
+    public bool ConcurrentModels { get; set; }
 }

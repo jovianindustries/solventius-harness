@@ -29,8 +29,12 @@ public sealed class WebModule
     private string[] _args = [];
     private bool _restartNeeded;
     private int _restarting;
+    private readonly SemaphoreSlim _settingsGate = new(1, 1);
+    private readonly object _fileContextLock = new();
+    private HttpClient? _fileHttp;
     private ToolContext? _fileContext;
     private Mcp.McpManager? _mcp;
+    private static readonly TimeSpan RestartQuitDelay = TimeSpan.FromMilliseconds(300);
 
     public WebModule(HarnessSettings settings, SessionData sessionData, ModelCatalog catalog, CommandHandler commandHandler)
     {
@@ -64,6 +68,7 @@ public sealed class WebModule
         }
         AppDomain.CurrentDomain.ProcessExit += (_, _) => module.Stop();
         commandHandler.BeforeRestart = module.Stop;
+        commandHandler.AfterExit = module.Stop;
         commandHandler.RestartArguments = restartArgs => WithWebArgument(restartArgs, module._server?.IsRunning == true);
         if (module.CanRestart)
         {
@@ -133,7 +138,7 @@ public sealed class WebModule
             DismissAgentLog = number => _commandHandler.DismissAgentLog?.Invoke(number) == true,
             CommandsJson = CommandsJson,
             SettingsJson = SettingsJson,
-            SettingsPost = SettingsPost,
+            SettingsPostAsync = SettingsPostAsync,
             FileView = FileView,
             ImageView = ImageView
         };
@@ -174,61 +179,121 @@ public sealed class WebModule
     private WebSettingsContext SettingsContext()
     {
         return new WebSettingsContext(_settings,
-            [.. _sessionData.SessionRiskSets.Select(s => (s.SessionMode.ToString(), $"{s.SessionMode}: {s.Description}"))],
+            [.. _sessionData.SessionRiskSets.Where(s => s.SessionMode != SessionMode.Full).Select(s => (s.SessionMode.ToString(), $"{s.SessionMode}: {s.Description}"))],
             [.. _catalog.Models.Select(m => m.Id)]);
     }
 
     public bool CanRestart => WebSessions.IsDetached;
 
+    private ToolContext FileContext()
+    {
+        lock (_fileContextLock)
+        {
+            if (_fileContext is null)
+            {
+                _fileHttp = new HttpClient();
+                _fileContext = new ToolContext(_settings, _sessionData, _fileHttp);
+            }
+            return _fileContext;
+        }
+    }
+
     private (int Status, string Json) FileView(string link)
     {
-        _fileContext ??= new ToolContext(_settings, _sessionData, new HttpClient());
-        return WebFiles.Json(_fileContext, link);
+        return WebFiles.Json(FileContext(), link);
     }
 
     private (int Status, string Type, byte[] Bytes) ImageView(string link)
     {
-        _fileContext ??= new ToolContext(_settings, _sessionData, new HttpClient());
-        return WebFiles.Image(_fileContext, link);
+        return WebFiles.Image(FileContext(), link);
     }
 
     private string SettingsJson()
     {
-        return WebMcp.AddState(WebSettings.Json(SettingsContext(), _catalog.Models, _catalog.Find(_settings.AppState.ActiveModel)?.Id,
-            b => WebSettings.KeyStatus(b, Environment.GetEnvironmentVariable, id => Credentials.Read(Credentials.DefaultPath, id)), CanRestart, _restartNeeded), _mcp);
+        _settingsGate.Wait();
+        try
+        {
+            return WebMcp.AddState(WebSettings.Json(SettingsContext(), _catalog.Models, _catalog.Find(_settings.AppState.ActiveModel)?.Id,
+                b => WebSettings.KeyStatus(b, Environment.GetEnvironmentVariable, id => Credentials.Read(Credentials.DefaultPath, id)), CanRestart, _restartNeeded), _mcp);
+        }
+        finally
+        {
+            _settingsGate.Release();
+        }
     }
 
-    private (int Status, string Json) SettingsPost(string action, JsonElement body)
+    private async Task<(int Status, string Json)> SettingsPostAsync(string action, JsonElement body, CancellationToken ct)
     {
         if (action == "restart")
         {
-            return Restart() is { } refused ? (409, WebServer.FieldJson("error", refused)) : (200, "{\"ok\":true}");
+            return Restart(fromCommand: false, delayQuit: true) is { } refused ? (409, WebServer.FieldJson("error", refused)) : (200, "{\"ok\":true}");
         }
         if (_mirror?.Web.ReadingInput != true)
         {
             return (409, WebServer.FieldJson("error", "Wait until solv finishes, or press Stop, then save the settings."));
         }
-        if (action == "mcp")
+        await _settingsGate.WaitAsync(ct);
+        try
         {
-            return WebMcp.Post(_mcp, body, SaveMcp, Credentials.DefaultPath);
-        }
-        if (action == "settings")
-        {
-            var errors = WebSettings.Apply(SettingsContext(), body.ValueKind == JsonValueKind.Object && body.TryGetProperty("values", out var values) ? values : default);
-            if (errors.Count > 0)
+            if (_mirror?.Web.ReadingInput != true)
             {
-                return (400, ErrorsJson(errors));
+                return (409, WebServer.FieldJson("error", "Wait until solv finishes, or press Stop, then save the settings."));
             }
+            if (action == "mcp")
+            {
+                return await WebMcp.PostAsync(_mcp, body, SaveMcp, Credentials.DefaultPath, ct);
+            }
+            Action rollback;
+            if (action == "settings")
+            {
+                var snapshot = WebSettings.Fields.Select(f => (Field: f, Value: f.Get(_settings.UserSettings))).ToList();
+                var errors = WebSettings.Apply(SettingsContext(), body.ValueKind == JsonValueKind.Object && body.TryGetProperty("values", out var values) ? values : default);
+                if (errors.Count > 0)
+                {
+                    return (400, ErrorsJson(errors));
+                }
+                rollback = () => snapshot.ForEach(s => s.Field.Set(_settings.UserSettings, s.Value));
+            }
+            else if (action == "user-models")
+            {
+                var snapshot = _settings.UserSettings.UserModels.Select(m => m with { }).ToList();
+                if (WebSettings.EditUserModel(_settings, body) is { } error)
+                {
+                    return (400, WebServer.FieldJson("error", error));
+                }
+                rollback = () =>
+                {
+                    _settings.UserSettings.UserModels.Clear();
+                    _settings.UserSettings.UserModels.AddRange(snapshot);
+                };
+            }
+            else
+            {
+                var snapshot = _settings.UserSettings.Backends?.ToList();
+                if (WebSettings.RemoveBackend(_settings, body) is { } error)
+                {
+                    return (400, WebServer.FieldJson("error", error));
+                }
+                rollback = () =>
+                {
+                    if (snapshot != null && _settings.UserSettings.Backends != null)
+                    {
+                        _settings.UserSettings.Backends.Clear();
+                        _settings.UserSettings.Backends.AddRange(snapshot);
+                    }
+                };
+            }
+            if (Save() is { } saveError)
+            {
+                rollback();
+                return (500, WebServer.FieldJson("error", saveError));
+            }
+            return (200, "{\"ok\":true,\"restart\":true}");
         }
-        else if ((action == "user-models" ? WebSettings.EditUserModel(_settings, body) : WebSettings.RemoveBackend(_settings, body)) is { } error)
+        finally
         {
-            return (400, WebServer.FieldJson("error", error));
+            _settingsGate.Release();
         }
-        if (Save() is { } saveError)
-        {
-            return (500, WebServer.FieldJson("error", saveError));
-        }
-        return (200, "{\"ok\":true,\"restart\":true}");
     }
 
     private static string ErrorsJson(Dictionary<string, string> errors)
@@ -275,7 +340,7 @@ public sealed class WebModule
         }
     }
 
-    public string? Restart(bool fromCommand = false)
+    public string? Restart(bool fromCommand = false, bool delayQuit = false)
     {
         if (!CanRestart)
         {
@@ -295,7 +360,18 @@ public sealed class WebModule
         }
         _log?.LogTranscript("info", fromCommand ? "Restart with /restart." : "Restart from the browser.");
         _mirror?.Web.ShowInfo("Restarting solv…");
-        Quit();
+        if (delayQuit)
+        {
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(RestartQuitDelay);
+                Quit();
+            });
+        }
+        else
+        {
+            Quit();
+        }
         return null;
     }
 
@@ -348,13 +424,19 @@ public sealed class WebModule
 
     private void Stop()
     {
-        _idleTimer?.Dispose();
-        if (_sessionId != null)
+        Interlocked.Exchange(ref _idleTimer, null)?.Dispose();
+        if (Interlocked.Exchange(ref _sessionId, null) is { } id)
         {
-            SessionRegistry.Delete(RegistryFolder(), _sessionId);
+            SessionRegistry.Delete(RegistryFolder(), id);
         }
-        _server?.Dispose();
-        if (Volatile.Read(ref _restarting) == 1)
+        Interlocked.Exchange(ref _server, null)?.Dispose();
+        lock (_fileContextLock)
+        {
+            _fileHttp?.Dispose();
+            _fileHttp = null;
+            _fileContext = null;
+        }
+        if (Interlocked.Exchange(ref _restarting, 0) == 1)
         {
             StartRestarted();
         }
@@ -367,6 +449,10 @@ public sealed class WebModule
 
     public static string LoadOrCreateToken(string path)
     {
+        if (ToolContext.IsLink(path))
+        {
+            throw new IOException("token file cannot be a link");
+        }
         if (File.Exists(path))
         {
             var existing = File.ReadAllText(path).Trim();
@@ -378,10 +464,37 @@ public sealed class WebModule
         }
         var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        if (!File.Exists(path))
+        {
+            try
+            {
+                var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.Read };
+                if (!OperatingSystem.IsWindows())
+                {
+                    options.UnixCreateMode = OwnerOnly.Mode;
+                }
+                using (var writer = new StreamWriter(new FileStream(path, options)))
+                {
+                    writer.Write(token);
+                }
+                OwnerOnly.Restrict(path);
+                return token;
+            }
+            catch (IOException) when (File.Exists(path))
+            {
+                var existing = File.ReadAllText(path).Trim();
+                if (existing.Length >= 32)
+                {
+                    OwnerOnly.Restrict(path);
+                    return existing;
+                }
+            }
+        }
         using (var writer = new StreamWriter(OwnerOnly.Create(path)))
         {
             writer.Write(token);
         }
+        OwnerOnly.Restrict(path);
         return token;
     }
 

@@ -14,7 +14,7 @@ public sealed class HttpTransport(HttpClient http, Uri url, IReadOnlyDictionary<
     public const string SessionHeader = "Mcp-Session-Id";
     public const string VersionHeader = "MCP-Protocol-Version";
 
-    private string? _sessionId;
+    private volatile string? _sessionId;
     private volatile bool _closed;
 
     public string? ProtocolVersion { get; set; }
@@ -65,7 +65,7 @@ public sealed class HttpTransport(HttpClient http, Uri url, IReadOnlyDictionary<
         }
         catch (System.Text.Json.JsonException)
         {
-            throw new McpTransportException($"the answer is not JSON: {Cut(body)}", delivered: true);
+            throw new McpTransportException($"the answer is not JSON: {Secrets.Hide(Cut(body))}", delivered: true);
         }
         IEnumerable<JsonObject> items = parsed switch
         {
@@ -80,7 +80,7 @@ public sealed class HttpTransport(HttpClient http, Uri url, IReadOnlyDictionary<
                 return item;
             }
         }
-        throw new McpTransportException($"the answer has no reply to request {id}: {Cut(body)}", delivered: true);
+        throw new McpTransportException($"the answer has no reply to request {id}: {Secrets.Hide(Cut(body))}", delivered: true);
     }
 
     public async Task NotifyAsync(JsonObject message, CancellationToken ct)
@@ -93,21 +93,19 @@ public sealed class HttpTransport(HttpClient http, Uri url, IReadOnlyDictionary<
     {
         if (JsonRpc.IsServerRequest(item))
         {
-            bool open = !_closed;
             try
             {
-                using var answer = await PostAsync(JsonRpc.AnswerServerRequest(item), ct);
+                using var answer = await PostAsync(JsonRpc.AnswerServerRequest(item), ct, closeOnError: false);
             }
             catch (McpTransportException)
             {
-                _closed = !open;
             }
             return;
         }
         log?.Invoke($"MCP {url.Authority}: {Secrets.Hide(Cut(item.ToJsonString()))}");
     }
 
-    private async Task<HttpResponseMessage> PostAsync(JsonObject message, CancellationToken ct)
+    private async Task<HttpResponseMessage> PostAsync(JsonObject message, CancellationToken ct, bool closeOnError = true)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, url)
         {
@@ -122,7 +120,10 @@ public sealed class HttpTransport(HttpClient http, Uri url, IReadOnlyDictionary<
         }
         catch (HttpRequestException e)
         {
-            _closed = true;
+            if (closeOnError)
+            {
+                _closed = true;
+            }
             bool refused = e.InnerException is SocketException { SocketErrorCode: SocketError.ConnectionRefused or SocketError.HostNotFound or SocketError.HostUnreachable or SocketError.NetworkUnreachable }
                 || e.HttpRequestError is HttpRequestError.ConnectionError or HttpRequestError.NameResolutionError;
             throw new McpTransportException($"{url} does not answer ({e.Message})", delivered: !refused, e);

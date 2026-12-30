@@ -613,10 +613,45 @@ public class ModelCatalogTests
     [InlineData("https://host/proxy/V1/", "https://host/proxy/")]
     [InlineData("http://localhost:11434/", "http://localhost:11434/")]
     [InlineData("https://generativelanguage.googleapis.com/v1beta/openai/", "https://generativelanguage.googleapis.com/v1beta/openai/")]
+    [InlineData("https://generativelanguage.googleapis.com/v1beta/openai", "https://generativelanguage.googleapis.com/v1beta/openai/")]
+    [InlineData("https://host/proxy/llm", "https://host/proxy/llm/")]
     [InlineData("https://host/v10/", "https://host/v10/")]
     public void Api_root_drops_a_trailing_v1(string endpoint, string expected)
     {
         Assert.Equal(expected, ModelCatalog.ApiRoot(new Uri(endpoint)).ToString());
+    }
+
+    [Fact]
+    public async Task Local_backend_without_models_says_why()
+    {
+        var settings = Settings(backends: [new Backends { Id = "vllm", Endpoint = "http://vllm/", Type = "vllm" }]);
+        var catalog = Catalog(settings, new()
+        {
+            ["vllm"] = new Handler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.Unauthorized)
+            {
+                Content = new StringContent("""{"error":"bad key"}""", Encoding.UTF8, "application/json")
+            }))
+        });
+
+        var warnings = await catalog.LoadAsync(TestContext.Current.CancellationToken);
+
+        var message = Assert.Single(warnings).Message;
+        Assert.StartsWith("Backend 'vllm' lists no models: HTTP 401: ", message);
+        Assert.Contains("bad key", message);
+    }
+
+    [Fact]
+    public async Task Connection_reset_io_exception_during_model_list_does_not_crash_load()
+    {
+        var settings = Settings(backends: [new Backends { Id = "flaky", Endpoint = "http://flaky/", Type = "generic" }]);
+        var catalog = Catalog(settings, new()
+        {
+            ["flaky"] = new Handler((_, _) => throw new IOException("connection reset by peer"))
+        });
+
+        var warnings = await catalog.LoadAsync(TestContext.Current.CancellationToken);
+
+        Assert.Contains("connection reset by peer", Assert.Single(warnings).Message);
     }
 
     [Fact]

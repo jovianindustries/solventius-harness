@@ -25,7 +25,17 @@ internal static class BackendHttp
                 return await ReadStreamAsync(resp, stream, IdleTimeout(httpClient), badResponse, ct);
             }
 
-            string text = await resp.Content.ReadAsStringAsync(ct);
+            string text;
+            if (stream is not null)
+            {
+                using var readCancel = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                readCancel.CancelAfter(IdleTimeout(httpClient));
+                text = await resp.Content.ReadAsStringAsync(readCancel.Token);
+            }
+            else
+            {
+                text = await resp.Content.ReadAsStringAsync(ct);
+            }
             if (!resp.IsSuccessStatusCode)
             {
                 return RateLimit.Failure(resp, text);
@@ -105,9 +115,23 @@ internal static class BackendHttp
 
     internal const int ErrorExcerptLength = 200;
 
-    internal static async Task<T?> GetJsonAsync<T>(HttpClient httpClient, string path, JsonTypeInfo<T> typeInfo, CancellationToken ct, Action<HttpRequestMessage>? configure = null, Action<string>? onError = null)
+    internal static Task<T?> GetJsonAsync<T>(HttpClient httpClient, string path, JsonTypeInfo<T> typeInfo, CancellationToken ct, Action<HttpRequestMessage>? configure = null, Action<string>? onError = null)
     {
-        var request = new HttpRequestMessage(HttpMethod.Get, path);
+        return SendJsonAsync(httpClient, HttpMethod.Get, path, null, typeInfo, ct, configure, onError);
+    }
+
+    internal static Task<T?> PostJsonAsync<T>(HttpClient httpClient, string path, string body, JsonTypeInfo<T> typeInfo, CancellationToken ct, Action<HttpRequestMessage>? configure = null, Action<string>? onError = null)
+    {
+        return SendJsonAsync(httpClient, HttpMethod.Post, path, body, typeInfo, ct, configure, onError);
+    }
+
+    private static async Task<T?> SendJsonAsync<T>(HttpClient httpClient, HttpMethod method, string path, string? body, JsonTypeInfo<T> typeInfo, CancellationToken ct, Action<HttpRequestMessage>? configure, Action<string>? onError)
+    {
+        var request = new HttpRequestMessage(method, path);
+        if (body is not null)
+        {
+            request.Content = new StringContent(body, Encoding.UTF8, "application/json");
+        }
         configure?.Invoke(request);
         try
         {
@@ -118,8 +142,8 @@ internal static class BackendHttp
                 {
                     if (onError is not null)
                     {
-                        string body = await resp.Content.ReadAsStringAsync(ct);
-                        onError($"HTTP {(int)resp.StatusCode}{(string.IsNullOrWhiteSpace(body) ? "" : $": {Excerpt(body)}")}");
+                        string errorBody = await resp.Content.ReadAsStringAsync(ct);
+                        onError($"HTTP {(int)resp.StatusCode}{(string.IsNullOrWhiteSpace(errorBody) ? "" : $": {Excerpt(errorBody)}")}");
                     }
                     return default;
                 }
@@ -128,7 +152,7 @@ internal static class BackendHttp
                 return JsonSerializer.Deserialize(text, typeInfo);
             }
         }
-        catch (Exception e) when (!ct.IsCancellationRequested && e is HttpRequestException or JsonException or TaskCanceledException or InvalidOperationException)
+        catch (Exception e) when (!ct.IsCancellationRequested && e is HttpRequestException or IOException or JsonException or TaskCanceledException or InvalidOperationException)
         {
             onError?.Invoke(Excerpt(e.Message));
             return default;

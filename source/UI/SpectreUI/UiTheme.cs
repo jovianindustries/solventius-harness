@@ -102,6 +102,8 @@ namespace SolventiusHarness.UI
         public static readonly string ToolMainArg = "#d0d0d0";
         public static readonly int ToolResultMaxLines = 12;
         public static readonly int CreatePreviewLines = 60;
+        public static readonly int EditPreviewLines = 120;
+        public static readonly int DiffMaxPadWidth = 120;
 
         public static readonly string ConsoleBackground = "#131313";
         public static readonly string ConsoleForeground = "#b4b4b4";

@@ -1066,4 +1066,133 @@ public class ContextHandlerTests : IDisposable
         Assert.False(outcome.Summarized);
         Assert.True(outcome.Changed);
     }
+
+    [Fact]
+    public async Task Summary_request_keeps_parallel_tool_calls_and_unmutated_prefix_for_cache()
+    {
+        _server.Reply("short summary");
+        var messages = new List<Message>
+        {
+            M(Role.System, "sys"),
+            M(Role.User, "u1"),
+            new Message { Role = Role.Assistant, Content = "", ReasoningContent = "kept thought", ToolCalls = [new ToolCall { Id = "c1", Function = new FunctionCall { Name = "read_file", Arguments = "{}" } }] },
+            new Message { Role = Role.Tool, ToolCallId = "c1", Content = new string('z', 2000) },
+            M(Role.Assistant, "a1"),
+            M(Role.User, "u2"),
+            M(Role.Assistant, "a2"),
+            M(Role.User, "u3"),
+            M(Role.Assistant, "a3")
+        };
+        var (handler, request, _) = Create(40000, messages: messages);
+        request.ParallelToolCalls = true;
+
+        var outcome = await handler.CompactAsync(0, null, CompactReason.Command, TestContext.Current.CancellationToken);
+
+        Assert.True(outcome.Summarized);
+        Assert.True((bool?)_server.Requests[0]["parallel_tool_calls"]);
+        var sentTool = _server.MessagesOf(0)[3]!["content"]!.GetValue<string>();
+        Assert.Equal(new string('z', 2000), sentTool);
+        Assert.Equal("kept thought", (string?)_server.MessagesOf(0)[2]!["reasoning_content"]);
+    }
+
+    [Fact]
+    public async Task Auto_compaction_triggered_by_compact_at_names_the_limit_instead_of_context_percent()
+    {
+        _server.Reply("S");
+        var (handler, _, _) = Create(262144, modelCompactAt: 13500, messages: Turns(3, 5));
+
+        var outcome = await handler.VerifyAutoCompact(16000, TestContext.Current.CancellationToken);
+
+        Assert.True(outcome!.Summarized);
+        Assert.Contains(_ui.Infos, i => i.Contains("13,500") && i.Contains("compact_at"));
+        Assert.DoesNotContain(_ui.Infos, i => i.Contains("6 % full"));
+    }
+
+    [Fact]
+    public async Task Compaction_info_does_not_report_growth_when_estimate_exceeds_server_count()
+    {
+        _server.Reply("S");
+        var (handler, request, _) = Create(100000, messages:
+        [
+            M(Role.System, new string('s', 14000)),
+            M(Role.User, new string('a', 3500)),
+            M(Role.Assistant, new string('b', 3500)),
+            new Message { Role = Role.User, Content = "u2", Images = [Img("big.png", 4000, 4000)] },
+            M(Role.Assistant, "a2"),
+            M(Role.User, "u3"),
+            M(Role.Assistant, "a3")
+        ]);
+
+        await handler.CompactAsync(5000, null, CompactReason.Command, TestContext.Current.CancellationToken);
+
+        Assert.Contains(_ui.Infos, i => i.StartsWith("Compacted 5k -> 3k tokens."));
+    }
+
+    [Fact]
+    public async Task Manual_compact_keeps_original_history_when_summary_is_not_shorter()
+    {
+        _server.Reply(new string('S', 1200));
+        var messages = Turns(3, 250);
+        var (handler, request, _) = Create(40000, messages: messages);
+        var snapshot = request.Messages!.ToList();
+
+        var outcome = await handler.CompactAsync(0, null, CompactReason.Command, TestContext.Current.CancellationToken);
+
+        Assert.False(outcome.Changed);
+        Assert.False(outcome.Summarized);
+        Assert.True(outcome.Skipped);
+        Assert.Equal(snapshot.Count, request.Messages!.Count);
+        Assert.Equal(snapshot[1].Content, request.Messages[1].Content);
+        Assert.Contains(_ui.Infos, i => i.Contains("cache preserved"));
+    }
+
+    [Fact]
+    public async Task Manual_compact_skips_when_earlier_turn_reasoning_was_not_counted_in_before()
+    {
+        _server.Reply(new string('S', 700));
+        var messages = new List<Message>
+        {
+            M(Role.System, new string('x', 4000)),
+            M(Role.User, "Read Browser.cs"),
+            new Message { Role = Role.Assistant, Content = new string('a', 500), ReasoningContent = new string('r', 1500) },
+            M(Role.User, "List Commands"),
+            M(Role.Assistant, "Commands.cs"),
+            M(Role.User, "Done"),
+            M(Role.Assistant, "Ok")
+        };
+        var (handler, request, _) = Create(40000, messages: messages);
+        var snapshot = request.Messages!.ToList();
+
+        var outcome = await handler.CompactAsync(0, null, CompactReason.Command, TestContext.Current.CancellationToken);
+
+        Assert.False(outcome.Changed);
+        Assert.True(outcome.Skipped);
+        Assert.Equal(snapshot.Count, request.Messages!.Count);
+        Assert.Contains(_ui.Infos, i => i.Contains("cache preserved"));
+    }
+
+    [Fact]
+    public async Task Manual_compact_skips_when_short_in_turn_summary_grows_context()
+    {
+        _server.Reply(new string('S', 400));
+        var messages = new List<Message>
+        {
+            M(Role.System, new string('x', 4000)),
+            M(Role.User, "Read Browser.cs"),
+            M(Role.Assistant, "It checks http/https."),
+            M(Role.User, "List Commands"),
+            new Message { Role = Role.Assistant, ToolCalls = [new ToolCall { Id = "c1", Type = "function", Function = new FunctionCall { Name = "glob", Arguments = "{\"pattern\":\"Commands/*.cs\"}" } }] },
+            new Message { Role = Role.Tool, ToolCallId = "c1", Content = "Commands.cs\nCommandsHandler.cs" },
+            M(Role.Assistant, "Commands.cs and CommandsHandler.cs")
+        };
+        var (handler, request, _) = Create(40000, messages: messages);
+        var snapshot = request.Messages!.ToList();
+
+        var outcome = await handler.CompactAsync(0, null, CompactReason.Command, TestContext.Current.CancellationToken);
+
+        Assert.False(outcome.Changed);
+        Assert.True(outcome.Skipped);
+        Assert.Equal(snapshot.Count, request.Messages!.Count);
+        Assert.Contains(_ui.Infos, i => i.Contains("cache preserved"));
+    }
 }

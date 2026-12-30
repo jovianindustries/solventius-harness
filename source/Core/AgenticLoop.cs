@@ -94,9 +94,9 @@ public class AgenticLoop
         _models = new ModelSession(settings, _catalog, ui, logger) { InUse = () => _agents.Running > 0 };
         _images = new TurnImages(sessionData, _appState, ui);
         _turn = new TurnHistory(_chatRequest, sessionData, _images, ui);
-        _compaction = new Compaction(_chatRequest, _turn, () => _contextHandler, ui, _report, ShowContextEstimate);
+        _compaction = new Compaction(_chatRequest, _turn, () => _contextHandler, ui, _report, ShowContextEstimate) { OnCompacted = HandleCompacted };
         _sender = new ModelSender(_chatRequest, _models, settings, sessionData.Usage, _turn, _meter, _compaction, () => _contextHandler, ui, _report);
-        _btw = new BtwAnswerer(_chatRequest, _models, _appState, sessionData.Usage, () => _contextHandler, ui, _report);
+        _btw = new BtwAnswerer(_chatRequest, _models, _appState, sessionData.Usage, () => _contextHandler, ui, _report) { UseParallelToolCalls = _sender.UseParallelToolCalls };
         _userShell = new UserShell(settings, sessionData, _toolHttpClient, _turn, ui);
         _launcher = new SubAgentLauncher(settings, sessionData, _catalog, _models, ui, logger, _classifier, _agents, _approval, _runner, _shellChecks, toolsRegistry, _toolHttpClient);
         Initialize();
@@ -105,6 +105,7 @@ public class AgenticLoop
     private readonly ToolSearch _toolSearch = new();
     private bool _wakeupToolShown;
     private const int ContextUseWarnPercent = 70;
+    private bool ConversationStarted => _chatRequest.Messages is { Count: > 1 };
 
     private void Initialize()
     {
@@ -152,8 +153,19 @@ public class AgenticLoop
         _commandHandler.DismissAgentLog = number => _agents.Dismiss(number);
         _commandHandler.SubAgentsChanged = () =>
         {
-            RefreshTools();
-            _chatRequest.Messages![0].Content = _systemPrompt.Build();
+            if (!ConversationStarted)
+            {
+                RefreshTools();
+                _chatRequest.Messages![0].Content = _systemPrompt.Build();
+                return;
+            }
+            if (_userSettings.SubAgents && _toolsRegistry.FirstOrDefault(t => t is SpawnAgent) is { } spawn && !_sessionData.ToolRemoved(spawn) && AppendMissingTools([spawn]))
+            {
+                _ui.ShowInfo("Added spawn_agent to the tool list. The next request reads the whole prompt again (no cache).");
+            }
+            _turn.SubAgentsNote = _userSettings.SubAgents
+                ? "[harness] Sub-agents are now on: you may use spawn_agent."
+                : "[harness] Sub-agents are now off: do not call spawn_agent.";
         };
         _commandHandler.ModelSettingsChanged = () => _models.Reload();
         _commandHandler.ResetContext = () => ResetContext();
@@ -225,9 +237,34 @@ public class AgenticLoop
 
     private void SyncModeTools()
     {
-        if (_sessionData.IsRestricted != _toolsRestricted || _sessionData.DisabledTools.Version != _disabledVersion)
+        bool restrictedChanged = _sessionData.IsRestricted != _toolsRestricted;
+        bool disabledChanged = _sessionData.DisabledTools.Version != _disabledVersion;
+        if (!restrictedChanged && !disabledChanged)
+        {
+            return;
+        }
+        if (!ConversationStarted)
         {
             RefreshTools();
+            return;
+        }
+        _toolsRestricted = _sessionData.IsRestricted;
+        _disabledVersion = _sessionData.DisabledTools.Version;
+        if (disabledChanged)
+        {
+            var disabled = _sessionData.DisabledTools.Sorted();
+            _turn.ToolsNote = disabled.Count > 0
+                ? $"[harness] Disabled tools for this workspace: {string.Join(", ", disabled)}. Do not call them."
+                : "[harness] All workspace tools are enabled again.";
+        }
+        IReadOnlyList<ITool> deferredNow = ToolSearch.Deferred(AllowedBuiltIn, AllowedMcp, _appState.ActiveModelConfig?.DeferToolsAbove ?? _userSettings.DeferToolsAbove);
+        var currentCandidates = _sessionData.DeferredTools.Candidates.Select(t => t.Name).ToHashSet(StringComparer.Ordinal);
+        bool needsDeferredRefresh = deferredNow.Any(t => !currentCandidates.Contains(t.Name));
+        var existing = (_chatRequest.Tools ?? []).Select(t => t.Function?.Name).Where(n => n != null).ToHashSet(StringComparer.Ordinal);
+        bool missingActive = VisibleNonDeferredTools(deferredNow).Any(t => !existing.Contains(t.Name));
+        if ((needsDeferredRefresh || missingActive) && RefreshTools())
+        {
+            _ui.ShowInfo("Tools were added to the request. The next request reads the whole prompt again (no cache).");
         }
     }
 
@@ -243,23 +280,145 @@ public class AgenticLoop
         }
         if (_mcp.Version != _mcpVersion)
         {
-            RefreshTools();
+            bool started = ConversationStarted;
+            if (RefreshTools() && started)
+            {
+                _ui.ShowInfo("MCP tools changed. The next request reads the whole prompt again (no cache).");
+            }
         }
     }
 
     private void SyncScheduleTool()
     {
         bool dynamicLoop = _sessionData.Scheduler.Loop is { Interval: null };
-        if (dynamicLoop != _wakeupToolShown)
+        if (dynamicLoop && !_wakeupToolShown)
         {
-            _wakeupToolShown = dynamicLoop;
+            _wakeupToolShown = true;
+            if (!ConversationStarted)
+            {
+                RefreshTools();
+            }
+            else if (_toolsRegistry.FirstOrDefault(t => t is ScheduleWakeup) is { } wakeup && !_sessionData.ToolRemoved(wakeup) && AppendMissingTools([wakeup]))
+            {
+                _ui.ShowInfo("Added schedule_wakeup to the tool list. The next request reads the whole prompt again (no cache).");
+            }
+        }
+    }
+
+    private List<ITool> VisibleNonDeferredTools(IReadOnlyList<ITool>? deferred = null)
+    {
+        var deferredSet = deferred ?? _sessionData.DeferredTools.Candidates;
+        var list = new List<ITool>();
+        foreach (ITool tool in CurrentTools)
+        {
+            if (tool is ToolSearch || deferredSet.Contains(tool))
+            {
+                continue;
+            }
+            if (!IsToolActive(tool))
+            {
+                continue;
+            }
+            list.Add(tool);
+        }
+        return list;
+    }
+
+    private bool IsToolActive(ITool tool)
+    {
+        if (tool is ScheduleWakeup && !_wakeupToolShown)
+        {
+            return false;
+        }
+        if (tool is UseSkill && _sessionData.Skills.All.Count == 0)
+        {
+            return false;
+        }
+        if (tool is WebSearch && !WebSearch.IsConfigured(_settings))
+        {
+            return false;
+        }
+        if (tool is SpawnAgent && !_userSettings.SubAgents)
+        {
+            return false;
+        }
+        if (tool is Memory && !_userSettings.Memory)
+        {
+            return false;
+        }
+        if (tool is GenerateImage && !GenerateImage.IsAvailable(_settings, _catalog))
+        {
+            return false;
+        }
+        return true;
+    }
+
+    private bool AppendMissingTools(IEnumerable<ITool> tools)
+    {
+        _chatRequest.Tools ??= [];
+        var existing = _chatRequest.Tools.Select(t => t.Function?.Name).Where(n => n != null).ToHashSet(StringComparer.Ordinal);
+        bool added = false;
+        foreach (ITool tool in tools)
+        {
+            if (existing.Add(tool.Name))
+            {
+                _chatRequest.Tools.Add(new Tool { Type = tool.Definition.Type, Function = tool.Definition.Function });
+                added = true;
+            }
+        }
+        return added;
+    }
+
+    private static Dictionary<string, ITool> ToolMap(IEnumerable<ITool> tools)
+    {
+        var map = new Dictionary<string, ITool>(StringComparer.Ordinal);
+        foreach (ITool tool in tools)
+        {
+            map.TryAdd(tool.Name, tool);
+        }
+        return map;
+    }
+
+    private void HandleCompacted(CompactOutcome outcome)
+    {
+        if (outcome.Summarized && !outcome.InTurn)
+        {
+            _systemPrompt.UseHandoff = false;
+            _chatRequest.Messages![0].Content = _systemPrompt.Build();
+            _wakeupToolShown = _sessionData.Scheduler.Loop is { Interval: null };
+            RefreshTools();
+            return;
+        }
+        if (HasStaleTools())
+        {
+            _wakeupToolShown = _sessionData.Scheduler.Loop is { Interval: null };
             RefreshTools();
         }
     }
 
-    private void RefreshTools()
+    private bool HasStaleTools()
     {
-        _chatRequest.Tools = [];
+        var active = CurrentTools.Where(t => t is ToolSearch || IsToolActive(t)).Select(t => t.Name).ToHashSet(StringComparer.Ordinal);
+        bool dynamicLoop = _sessionData.Scheduler.Loop is { Interval: null };
+        if (!dynamicLoop)
+        {
+            active.Remove("schedule_wakeup");
+        }
+        return (_chatRequest.Tools ?? []).Any(t => t.Function?.Name is { } name && !active.Contains(name));
+    }
+    private static string ToolSignature(List<Tool>? tools)
+    {
+        if (tools is null)
+        {
+            return "";
+        }
+        return string.Join('\n', tools.Select(t => $"{t.Function?.Name}\0{t.Function?.Description}\0{t.Function?.Parameters?.ToJsonString()}"));
+    }
+
+    private bool RefreshTools()
+    {
+        string before = ToolSignature(_chatRequest.Tools);
+        var next = new List<Tool>();
         _mcpVersion = _mcp?.Version ?? -1;
         _toolsRestricted = _sessionData.IsRestricted;
         _disabledVersion = _sessionData.DisabledTools.Version;
@@ -269,41 +428,31 @@ public class AgenticLoop
         deferredTools.Candidates = deferred;
         foreach (ITool tool in CurrentTools)
         {
-            if (tool is ToolSearch || (deferred.Contains(tool) && !deferredTools.IsLoaded(tool.Name)))
+            if (tool is ToolSearch || deferred.Contains(tool))
             {
                 continue;
             }
-            if (tool is ScheduleWakeup && !_wakeupToolShown)
+            if (!IsToolActive(tool))
             {
                 continue;
             }
-            if (tool is UseSkill && _sessionData.Skills.All.Count == 0)
-            {
-                continue;
-            }
-            if (tool is WebSearch && !WebSearch.IsConfigured(_settings))
-            {
-                continue;
-            }
-            if (tool is SpawnAgent && !_userSettings.SubAgents)
-            {
-                continue;
-            }
-            if (tool is Memory && !_userSettings.Memory)
-            {
-                continue;
-            }
-            if (tool is GenerateImage && !GenerateImage.IsAvailable(_settings, _catalog))
-            {
-                continue;
-            }
-            _chatRequest.Tools.Add(new Tool { Type = tool.Definition.Type, Function = tool.Definition.Function });
+            next.Add(new Tool { Type = tool.Definition.Type, Function = tool.Definition.Function });
         }
         if (deferred.Count > 0)
         {
-            var search = ToolSearch.DefinitionFor([.. deferred.Where(t => !deferredTools.IsLoaded(t.Name))]);
-            _chatRequest.Tools.Add(new Tool { Type = search.Type, Function = search.Function });
+            var search = ToolSearch.DefinitionFor(deferred);
+            next.Add(new Tool { Type = search.Type, Function = search.Function });
+            var deferredByName = ToolMap(deferred);
+            foreach (string name in deferredTools.LoadedOrder)
+            {
+                if (deferredByName.TryGetValue(name, out var tool) && IsToolActive(tool))
+                {
+                    next.Add(new Tool { Type = tool.Definition.Type, Function = tool.Definition.Function });
+                }
+            }
         }
+        _chatRequest.Tools = next;
+        return ToolSignature(_chatRequest.Tools) != before;
     }
 
     private void ClearScreen()
@@ -518,7 +667,9 @@ public class AgenticLoop
         }
         _images.EndTurn();
         _session.Save(_appState.ActiveModel);
-        _session.RequestTitleIfNeeded(_models.Http, _models.Inference, _models.Thinking, _classifier);
+        _session.RequestTitleIfNeeded(_models.Http, _models.Inference, _models.Thinking, _classifier,
+            vision: _appState.ActiveModelConfig?.Vision != false,
+            parallelToolCalls: _sender.UseParallelToolCalls(_chatRequest));
     }
 
     private async Task HandleToolPromptAsync(string message, CancellationToken loopToken)
@@ -587,6 +738,7 @@ public class AgenticLoop
         {
             return due.Prompt;
         }
+        _ui.StartTurn();
         string next = _sessionData.Scheduler.Loop is { Interval: null } loop
             ? $"\n\n[harness] This runs in a /loop. When done, call schedule_wakeup with delay_seconds and prompt \"{loop.Prompt}\" to run it again, or with stop: true when the loop has nothing left to do."
             : "";
@@ -595,6 +747,9 @@ public class AgenticLoop
 
     private async Task RunAgentResultTurnAsync(CancellationToken loopToken)
     {
+        SyncMcpTools();
+        SyncScheduleTool();
+        SyncModeTools();
         IReadOnlyList<AgentResult> results = _agents.TakeResults();
         if (results.Count == 0)
         {
@@ -631,7 +786,7 @@ public class AgenticLoop
         if (startModel != null)
         {
             await SetModelConfigAsync(startModel, ct);
-            _classifier.StartWarmUp(_models.Http, startModel.Id, _sessionData.QuitToken);
+            _classifier.StartWarmUp(_models.Http, startModel.Id, _sessionData.QuitToken, _models.Inference);
         }
         else if (!string.IsNullOrEmpty(_appState.ActiveModel))
         {
@@ -763,7 +918,14 @@ public class AgenticLoop
             {
                 _ui.ShowInfo(held);
             }
-            RefreshTools();
+            if (!ConversationStarted)
+            {
+                RefreshTools();
+            }
+            else if (AppendMissingTools(VisibleNonDeferredTools()))
+            {
+                _ui.ShowInfo("Tools were added to the request. The next request reads the whole prompt again (no cache).");
+            }
         }
         if (_commandHandler.TakeMcpRequest() is { } mcpRequest && _commandHandler.RunMcp is { } runMcp)
         {
@@ -814,14 +976,24 @@ public class AgenticLoop
 
         if (_models.Changed)
         {
+            bool modelChanged = _models.Model != _appState.ActiveModel;
+            int? previousDefer = _appState.ActiveModelConfig?.DeferToolsAbove;
             CatalogModel? model = _catalog.Find(_appState.ActiveModel);
-            if (model == null || !await SetModelConfigAsync(model, ct))
+            if (model == null || !await SetModelConfigAsync(model, ct, loaded: !modelChanged && !_models.LoadPending))
             {
                 _ui.ShowError(Error.ModelNotConfigured.Message);
                 return false;
             }
-            _chatRequest.Messages![0].Content = _systemPrompt.Build();
-            RefreshTools();
+            bool deferChanged = _appState.ActiveModelConfig?.DeferToolsAbove != previousDefer;
+            if (!ConversationStarted)
+            {
+                _chatRequest.Messages![0].Content = _systemPrompt.Build();
+                RefreshTools();
+            }
+            else if (modelChanged || deferChanged)
+            {
+                RefreshTools();
+            }
             if (!_models.LoadPending)
             {
                 _ui.ShowInfo($"Context: {_models.ContextLabel}");
@@ -979,9 +1151,23 @@ public class AgenticLoop
             _shellChecks.ClearEarly();
             if (_sessionData.DeferredTools.TakeChanged())
             {
-                RefreshTools();
+                AppendLoadedDeferredTools();
             }
         }
+    }
+
+    private void AppendLoadedDeferredTools()
+    {
+        var deferredByName = ToolMap(_sessionData.DeferredTools.Candidates);
+        var loaded = new List<ITool>();
+        foreach (string name in _sessionData.DeferredTools.LoadedOrder)
+        {
+            if (deferredByName.TryGetValue(name, out var tool) && !_sessionData.ToolRemoved(tool) && IsToolActive(tool))
+            {
+                loaded.Add(tool);
+            }
+        }
+        AppendMissingTools(loaded);
     }
 
     private async Task RunEachToolCallAsync(IReadOnlyList<ToolCall> calls, CancellationToken ct)
@@ -1061,13 +1247,13 @@ public class AgenticLoop
     {
         _stepLimitHit = true;
         _ui.ShowWarning(Warning.ReachedMaxAgenticTurns(MaxSteps).Message);
-        var limitNote = new Message { Role = Role.User, Content = "Tool limit reached. Answer now using only what you found so far." };
+        var limitNote = new Message { Role = Role.User, Content = "Tool limit reached. Answer now using only what you found so far. Do not call tools." };
         _chatRequest.Messages!.Add(limitNote);
 
         ChatResponse? lastResponse;
         try
         {
-            _chatRequest.ToolChoice = "none";
+            _chatRequest.ToolChoice = _models.Inference.IsLocal ? null : "none";
             lastResponse = await _sender.SendAsync(ct);
         }
         finally

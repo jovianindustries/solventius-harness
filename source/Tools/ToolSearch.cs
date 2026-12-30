@@ -10,8 +10,20 @@ public sealed class DeferredTools
 {
     private readonly Lock _lock = new();
     private readonly HashSet<string> _loaded = new(StringComparer.Ordinal);
+    private readonly List<string> _order = [];
     private IReadOnlyList<ITool> _candidates = [];
     private bool _changed;
+
+    public IReadOnlyList<string> LoadedOrder
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return [.. _order];
+            }
+        }
+    }
 
     public IReadOnlyList<ITool> Candidates
     {
@@ -39,15 +51,22 @@ public sealed class DeferredTools
         }
     }
 
-    public void Load(IEnumerable<string> names)
+    public List<string> Load(IEnumerable<string> names)
     {
+        var added = new List<string>();
         lock (_lock)
         {
             foreach (var name in names)
             {
-                _changed |= _loaded.Add(name);
+                if (_loaded.Add(name))
+                {
+                    _order.Add(name);
+                    added.Add(name);
+                    _changed = true;
+                }
             }
         }
+        return added;
     }
 
     public void Clear()
@@ -56,6 +75,7 @@ public sealed class DeferredTools
         {
             _changed |= _loaded.Count > 0;
             _loaded.Clear();
+            _order.Clear();
         }
     }
 
@@ -148,7 +168,7 @@ public class ToolSearch : ITool
         }
 
         var state = context.SessionData.DeferredTools;
-        var candidates = state.Candidates;
+        var candidates = state.Candidates.Where(t => !context.SessionData.ToolRemoved(t)).ToList();
         if (candidates.Count == 0)
         {
             return "error: there are no tools to load; every tool is already available";
@@ -163,7 +183,10 @@ public class ToolSearch : ITool
             {
                 if (candidates.FirstOrDefault(t => t.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) is { } tool)
                 {
-                    found.Add(tool);
+                    if (found.All(existing => existing.Name != tool.Name))
+                    {
+                        found.Add(tool);
+                    }
                 }
                 else
                 {
@@ -183,15 +206,26 @@ public class ToolSearch : ITool
                 : $"no tools match \"{query}\". Try other keywords, or select: with a name from the tool_search description.";
         }
 
-        state.Load(found.Select(t => t.Name));
-        var result = new StringBuilder($"ok: loaded {found.Count} tool(s); call them from your next step:");
-        foreach (var tool in found)
+        var added = state.Load(found.Select(t => t.Name));
+        var addedSet = added.ToHashSet(StringComparer.Ordinal);
+        var already = found.Select(t => t.Name).Where(name => !addedSet.Contains(name)).ToList();
+        var result = new StringBuilder();
+        if (added.Count > 0)
         {
-            result.Append($"\n\n{tool.Name}: {tool.Definition.Function?.Description}\nparameters: {tool.Definition.Function?.Parameters?.ToJsonString()}");
+            result.Append($"ok: loaded {added.Count} tool(s): {string.Join(", ", added)}");
+            if (already.Count > 0)
+            {
+                result.Append($"; already loaded: {string.Join(", ", already)}");
+            }
+            result.Append("; call them from your next step");
+        }
+        else
+        {
+            result.Append($"ok: already loaded: {string.Join(", ", already)}; call them from your next step");
         }
         if (missing.Count > 0)
         {
-            result.Append($"\n\nnot found: {string.Join(", ", missing)}");
+            result.Append($"\nnot found: {string.Join(", ", missing)}");
         }
         return result.ToString();
     }

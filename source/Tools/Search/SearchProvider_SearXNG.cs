@@ -17,7 +17,7 @@ public class SearchProvider_SearXNG : ISearchProvider
         List<SearchResultXNG> results;
         try
         {
-            results = JsonSerializer.Deserialize(json, Json.Api.SearchResponseXNG)?.Results ?? [];
+            results = JsonSerializer.Deserialize(json, Json.Api.SearchResponseXNG)?.Results?.Where(r => r != null).ToList() ?? [];
         }
         catch (JsonException)
         {

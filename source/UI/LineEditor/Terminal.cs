@@ -85,20 +85,29 @@ public class ConsoleTerminal : ITerminal
     private ConsoleKeyInfo ReadSequence(char introducer)
     {
         var body = "";
+        int seen = 0;
         while (WaitForKey())
         {
             var c = Console.ReadKey(true).KeyChar;
-            if (c is >= '@' and <= '~' && !(introducer == '[' && body.Length == 0 && c == '['))
+            if (c is >= '@' and <= '~' && !(introducer == '[' && seen == 0 && c == '['))
             {
+                if (seen > 16)
+                {
+                    return default;
+                }
                 if (EscapeSequence.PasteMarker(introducer, body, c) is { } start)
                 {
                     InPaste = start;
-                    return ReadKey();
+                    return default;
                 }
                 return EscapeSequence.Decode(introducer, body, c);
             }
-            body += c;
-            if (body.Length > 16)
+            seen++;
+            if (seen <= 16)
+            {
+                body += c;
+            }
+            if (seen >= 256)
             {
                 break;
             }

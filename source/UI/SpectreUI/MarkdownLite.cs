@@ -7,23 +7,24 @@ namespace SolventiusHarness.UI
 {
     public static class MarkdownLite
     {
-        private static readonly Regex Fence = new(@"^\s*```(.*)$", RegexOptions.Compiled);
-        private static readonly Regex Heading = new(@"^(#{1,6})\s+(.*)$", RegexOptions.Compiled);
-        private static readonly Regex UnorderedList = new(@"^(\s*)[-*+]\s+(.*)$", RegexOptions.Compiled);
-        private static readonly Regex OrderedList = new(@"^(\s*)(\d+)[.)]\s+(.*)$", RegexOptions.Compiled);
-        private static readonly Regex Quote = new(@"^>\s?(.*)$", RegexOptions.Compiled);
-        private static readonly Regex Rule = new(@"^\s*(-{3,}|\*{3,}|_{3,})\s*$", RegexOptions.Compiled);
-        private static readonly Regex TableSeparator = new(@"^\s*:?-{1,}:?\s*$", RegexOptions.Compiled);
-        private static readonly Regex InlineCode = new(@"`([^`]+)`", RegexOptions.Compiled);
-        private static readonly Regex CodeSlot = new(@"\u0001(\d+)\u0002", RegexOptions.Compiled);
-        private static readonly Regex Bold = new(@"\*\*(?!\s)(.+?)(?<!\s)\*\*|(?<!\w)__(?!\s)(.+?)(?<!\s)__(?!\w)", RegexOptions.Compiled);
-        private static readonly Regex Italic = new(@"(?<!\*)\*(?![\s*])([^*]+?)(?<!\s)\*(?!\*)|(?<!\w)_(?![\s_])([^_]+?)(?<!\s)_(?!\w)", RegexOptions.Compiled);
-        private static readonly Regex Link = new(@"\[\[(.+?)\]\]\((\S+?)\)", RegexOptions.Compiled);
+        private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(250);
+        private static readonly Regex Fence = new(@"^\s*(`{3,}|~{3,})(.*)$", RegexOptions.Compiled, RegexTimeout);
+        private static readonly Regex Heading = new(@"^(#{1,6})\s+(.*)$", RegexOptions.Compiled, RegexTimeout);
+        private static readonly Regex UnorderedList = new(@"^(\s*)[-*+]\s+(.*)$", RegexOptions.Compiled, RegexTimeout);
+        private static readonly Regex OrderedList = new(@"^(\s*)(\d+)[.)]\s+(.*)$", RegexOptions.Compiled, RegexTimeout);
+        private static readonly Regex Quote = new(@"^>\s?(.*)$", RegexOptions.Compiled, RegexTimeout);
+        private static readonly Regex Rule = new(@"^\s*(-{3,}|\*{3,}|_{3,})\s*$", RegexOptions.Compiled, RegexTimeout);
+        private static readonly Regex TableSeparator = new(@"^\s*:?-{1,}:?\s*$", RegexOptions.Compiled, RegexTimeout);
+        private static readonly Regex InlineCode = new(@"`([^`]+)`", RegexOptions.Compiled, RegexTimeout);
+        private static readonly Regex Slot = new(@"\u0001(\d+)\u0002", RegexOptions.Compiled, RegexTimeout);
+        private static readonly Regex Bold = new(@"\*\*(?!\s)(.+?)(?<!\s)\*\*|(?<!\w)__(?!\s)(.+?)(?<!\s)__(?!\w)", RegexOptions.Compiled, RegexTimeout);
+        private static readonly Regex Italic = new(@"(?<!\*)\*(?![\s*])([^*]+?)(?<!\s)\*(?!\*)|(?<!\w)_(?![\s_])([^_]+?)(?<!\s)_(?!\w)", RegexOptions.Compiled, RegexTimeout);
+        private static readonly Regex Link = new(@"\[([^\[\]]+)\]\((\S+?)\)", RegexOptions.Compiled, RegexTimeout);
 
         public static IReadOnlyList<IRenderable> Render(string markdown)
         {
             var blocks = new List<IRenderable>();
-            var lines = markdown.Replace("\r\n", "\n").Split('\n');
+            var lines = Core.TerminalText.Visible(markdown).Replace("\r\n", "\n").Split('\n');
 
             var buffer = new List<string>();
             var markers = new List<string>();
@@ -68,6 +69,8 @@ namespace SolventiusHarness.UI
             }
 
             bool inCode = false;
+            char fenceChar = '\0';
+            int fenceLength = 0;
             var code = new List<string>();
             var codeLang = "";
 
@@ -129,18 +132,28 @@ namespace SolventiusHarness.UI
                 var fence = Fence.Match(line);
                 if (fence.Success)
                 {
+                    string marker = fence.Groups[1].Value;
+                    string rest = fence.Groups[2].Value;
                     if (!inCode)
                     {
-                        FlushBuffer();
-                        inCode = true;
-                        codeLang = fence.Groups[1].Value.Trim();
+                        if (marker[0] != '`' || !rest.Contains('`'))
+                        {
+                            FlushBuffer();
+                            inCode = true;
+                            fenceChar = marker[0];
+                            fenceLength = marker.Length;
+                            codeLang = rest.Trim();
+                            continue;
+                        }
                     }
-                    else
+                    else if (marker[0] == fenceChar && marker.Length >= fenceLength && string.IsNullOrWhiteSpace(rest))
                     {
                         inCode = false;
+                        fenceChar = '\0';
+                        fenceLength = 0;
                         CloseCode();
+                        continue;
                     }
-                    continue;
                 }
 
                 if (inCode)
@@ -253,13 +266,37 @@ namespace SolventiusHarness.UI
 
         private static string Inline(string line)
         {
-            var codes = new List<string>();
-            var text = InlineCode.Replace(line.Replace("\u0001", "").Replace("\u0002", ""), m =>
+            try
             {
-                codes.Add($"[{UiTheme.InlineCode}]{Markup.Escape(m.Groups[1].Value)}[/]");
-                return $"\u0001{codes.Count - 1}\u0002";
-            });
-            return CodeSlot.Replace(Emphasis(text), m => codes[int.Parse(m.Groups[1].Value)]);
+                var slots = new List<string>();
+                string text = InlineCode.Replace(line.Replace("\u0001", "").Replace("\u0002", ""), m =>
+                {
+                    slots.Add($"[{UiTheme.InlineCode}]{Markup.Escape(m.Groups[1].Value)}[/]");
+                    return $"\u0001{slots.Count - 1}\u0002";
+                });
+                text = Link.Replace(text, m =>
+                {
+                    string label = Emphasis(m.Groups[1].Value);
+                    string url = Markup.Escape(m.Groups[2].Value);
+                    slots.Add($"[{UiTheme.Link}]{label}[/] ({url})");
+                    return $"\u0001{slots.Count - 1}\u0002";
+                });
+                text = Emphasis(text);
+                while (text.Contains('\u0001'))
+                {
+                    string next = Slot.Replace(text, m => slots[int.Parse(m.Groups[1].Value)]);
+                    if (next == text)
+                    {
+                        break;
+                    }
+                    text = next;
+                }
+                return text;
+            }
+            catch (RegexMatchTimeoutException)
+            {
+                return Markup.Escape(line);
+            }
         }
 
         private static string Emphasis(string text)
@@ -267,7 +304,6 @@ namespace SolventiusHarness.UI
             var s = Markup.Escape(text);
             s = Bold.Replace(s, m => $"[bold]{First(m.Groups[1], m.Groups[2])}[/]");
             s = Italic.Replace(s, m => $"[italic]{First(m.Groups[1], m.Groups[2])}[/]");
-            s = Link.Replace(s, m => $"[{UiTheme.Link}]{m.Groups[1].Value}[/] ({m.Groups[2].Value})");
             return s;
         }
 

@@ -238,4 +238,40 @@ public sealed class FileDropTests : IDisposable
         Assert.Equal(["[a.txt · 1 line] "], _editor.Queued);
         Assert.Equal("a.txt:\n```txt\nx\n```", await _editor.ReadAsync(TestContext.Current.CancellationToken));
     }
+
+    [Fact]
+    public void PathsIn_handles_doubled_quotes_escaped_spaces_and_rejects_drive_relative()
+    {
+        var quoteFile = Path.Combine(_dir, "it's.txt");
+        var spaceFile = Path.Combine(_dir, "my file.txt");
+        File.WriteAllText(quoteFile, "q");
+        File.WriteAllText(spaceFile, "s");
+
+        Assert.Equal([quoteFile], FileAttachments.PathsIn($"'{quoteFile.Replace("'", "''")}'"));
+        Assert.Equal([spaceFile], FileAttachments.PathsIn(spaceFile.Replace(" ", "\\ ")));
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Null(FileAttachments.PathsIn("\\Windows\\win.ini"));
+        }
+    }
+
+    [Fact]
+    public async Task Submitted_attachment_is_pruned_and_not_reexpanded_from_history()
+    {
+        var path = Path.Combine(_dir, "stale.txt");
+        File.WriteAllText(path, "old content");
+        var first = _editor.ReadAsync(TestContext.Current.CancellationToken);
+
+        Paste(path);
+        _editor.HandleKey(Keys.Enter);
+        Assert.Contains("old content", await first);
+
+        var second = _editor.ReadAsync(TestContext.Current.CancellationToken);
+        _editor.HandleKey(Keys.Up);
+        _editor.HandleKey(Keys.Enter);
+        var replayed = await second;
+
+        Assert.DoesNotContain("old content", replayed);
+        Assert.Contains("[stale.txt · 1 line]", replayed);
+    }
 }

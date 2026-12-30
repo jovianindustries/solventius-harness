@@ -294,4 +294,26 @@ public class WebFetchTests : IDisposable
         Assert.Contains("The full text was not saved.", result);
         Assert.False(Directory.Exists(_ws.PathOf(".solv")));
     }
+
+    [Fact]
+    public async Task Corrupt_compressed_response_returns_error_not_exception()
+    {
+        var client = new HttpClient(new StubHandler((_, _) => throw new InvalidDataException("bad gzip")));
+
+        var result = await _ws.Run(new WebFetch(client), new { url = "https://example.com/" });
+
+        Assert.Equal("error: could not read https://example.com/: bad gzip", result);
+    }
+
+    [Fact]
+    public async Task Long_page_without_workspace_root_does_not_throw()
+    {
+        var session = new Core.SessionData { WorkspaceRoot = null };
+        var ctx = new ToolContext(new HarnessSettings(), session, new HttpClient());
+        var client = new HttpClient(new StubHandler((_, _) => Task.FromResult(Page($"<p>{new string('x', 20000)}</p>"))));
+
+        var result = await new WebFetch(client).RunTool(TestWorkspace.Args(new { url = "https://example.com/" }), ctx, TestContext.Current.CancellationToken);
+
+        Assert.Contains("The full text was not saved.", result);
+    }
 }

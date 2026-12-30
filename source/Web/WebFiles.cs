@@ -135,11 +135,19 @@ public static class WebFiles
         }
         try
         {
-            if (new FileInfo(full).Length > MaxImageBytes)
+            using var stream = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var memory = new MemoryStream();
+            var buffer = new byte[81920];
+            int read;
+            while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
             {
-                return (413, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes($"The image is larger than {MaxImageBytes / (1024 * 1024)} MB."));
+                if (memory.Length + read > MaxImageBytes)
+                {
+                    return (413, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes($"The image is larger than {MaxImageBytes / (1024 * 1024)} MB."));
+                }
+                memory.Write(buffer, 0, read);
             }
-            return (200, type, File.ReadAllBytes(full));
+            return (200, type, memory.ToArray());
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {

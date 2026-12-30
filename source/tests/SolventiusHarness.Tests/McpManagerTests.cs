@@ -437,4 +437,51 @@ public class McpManagerTests
         Assert.True(_fakes["unity"].Last.Disposed);
         Assert.True(_fakes["figma"].Last.Disposed);
     }
+
+    [Fact]
+    public void Command_lines_round_trip_trailing_backslashes_and_single_quotes()
+    {
+        var args = new List<string> { @"C:\My Folder\", "don't", @"a\" + "\"b" };
+
+        string joined = McpManager.JoinCommandLine(@"C:\Program Files\srv.exe", args);
+        var split = McpManager.SplitCommandLine(joined);
+
+        Assert.Equal([@"C:\Program Files\srv.exe", @"C:\My Folder\", "don't", @"a\" + "\"b"], split);
+    }
+
+    [Fact]
+    public async Task Config_change_clears_stale_tools_on_failed_reconnect_and_disable()
+    {
+        var (settings, mcp) = Setup("unity");
+        settings.McpServers["unity"].ReadOnly = true;
+        await mcp.StartAsync(TimeSpan.FromSeconds(5), Ct);
+        Assert.Equal(2, mcp.Tools.Count);
+
+        _fakes["unity"].Reachable = false;
+        settings.McpServers["unity"] = settings.McpServers["unity"] with { ReadOnly = false };
+        await mcp.ApplySettingsAsync(Ct);
+
+        Assert.Empty(mcp.Tools);
+        Assert.Empty(mcp.Find("unity")!.Tools);
+
+        _fakes["unity"].Reachable = true;
+        await mcp.RetryAsync("unity", Ct);
+        Assert.Equal(2, mcp.Tools.Count);
+
+        settings.McpServers["unity"] = settings.McpServers["unity"] with { Disabled = true };
+        await mcp.ApplySettingsAsync(Ct);
+        Assert.Empty(mcp.Tools);
+        Assert.Empty(mcp.Find("unity")!.Tools);
+    }
+
+    [Fact]
+    public void Expand_uses_secret_override_without_reexpanding_placeholder_syntax()
+    {
+        var (_, mcp) = Setup();
+        var overrides = new Dictionary<string, string> { ["TOK"] = "raw-${OTHER}-value" };
+
+        string expanded = mcp.Expand("Bearer ${TOK}", secret: true, overrides);
+
+        Assert.Equal("Bearer raw-${OTHER}-value", expanded);
+    }
 }

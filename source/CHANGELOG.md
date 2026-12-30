@@ -7,6 +7,26 @@ Versions follow [Semantic Versioning](https://semver.org/); before 1.0 any relea
 
 ### Added
 
+- Backend setting `concurrent_models` (default `false`): set `true` on a local server that keeps multiple models loaded at once (such as Ollama with `OLLAMA_MAX_LOADED_MODELS > 1`, LM Studio with spare VRAM, or `llama-swap` persistent groups) so a `classifier_model` or sub-agent on the same backend can run alongside the active model without a prompt or skip.
+- Cache-rebuild notices when older images are pruned, when earlier images are stripped because `vision` is turned off, or when tools are added mid-session.
+
+### Changed
+
+- Prompt-cache stability for local models: once a conversation has started, solv no longer rewrites the system prompt or removes tools from the request on `/sub-agents`, `/tools off`, switching into `Restricted` mode, `/model set|unset`, `/setup`, or stopping a `/loop`. Disabled tools are still blocked at call time and the model gets a `[harness]` note in the next message; `tool_search` keeps a fixed description, returns loaded tool names only (instead of duplicating full descriptions and parameter schemas into the conversation history), and appends newly loaded tools at the end so the prefix up to `tool_search` stays unchanged; compaction sends unmutated messages with matching `parallel_tool_calls` for its summary call, skips replacing history on manual `/compact` when the summary is not shorter, reports accurate before/after token counts and `compact_at` triggers, and cleans up frozen tools and refreshes the system prompt while the cache is already being rebuilt.
+- Attached images include a short harness note naming them so the model does not try to call `read_file` on paths that are already attached.
+- On local backends, Auto mode no longer runs the shell classifier on the same session model (which evicted single-slot KV caches) or on another model sharing the same local backend unless `concurrent_models: true`. It warns once and asks you instead; switching to a model on another backend re-enables the classifier automatically.
+
+### Fixed
+
+- Background session title generation and `/btw` side questions no longer send `tool_choice: "none"` to local backends, which previously caused `llama.cpp` templates to drop the tools block and miss the prompt cache from token 0.
+- Hardened web/document tools, MCP transports/lifecycle, and CLI/slash commands: `/revoke` now clears untrusted-session approvals too, MCP server `readOnlyHint` annotations no longer bypass the prompt-injection guard unless `read_only: true` is configured, MCP HTTP clients disable auto-redirects and clean up child processes on dispose/removal races, `/cost` only opens `http://` or `https://` URLs, `/set-workspace` accepts quoted paths, numeric session ID prefixes resolve cleanly, `/model set defer_tools_above=...` applies on the next message, and document readers cap extracted size and handle malformed Excel/ODS/PDF inputs without crashing.
+- Hardened terminal UI, line editor, logging, and Herdr reporting: escaped brackets in `report_findings` table titles and terminal/BiDi control characters across Spectre output, capped `edit_file` diff previews, fixed Markdown links after `[...]` and `~~~` fences, moved clipboard paste files into `.solv/clipboard` with safe PowerShell/AppleScript passing, fixed `@` file completion `.solv/.ignore` parent-directory and symlink checks, fixed secret prompt cancellation/undo/inject leaks, fixed bracketed-paste reader hangs on `/restart`, moved dropped-file parsing off the editor lock, made `history.txt` compaction atomic, and fixed Herdr timeouts/ordering and scheduled-turn stats.
+- Hardened the Web UI server and browser client: fixed settings and MCP saves in terminal + `--web` mode, fixed `--web-only` wakeups for sub-agents and `/loop`/`cron`, fixed a `WebUi`/`LineEditor` confirm deadlock, prevented `--kill` from killing unverified PIDs, made Web MCP saves/tests async with rollback and preserved custom headers and `enabled_tools`, excluded `Full` from `default_session_mode`, fixed Markdown attribute/nested-link injection and quoted autolinks, added streaming auto-scroll and clean reconnect/reset, and guarded double-clicks, stale file/agent fetches, and folder drops.
+
+## [0.21.5] - 2026-12-20
+
+### Added
+
 - Prompt-injection guard. After a web page, a search result or an MCP result enters the conversation, the footer shows `untrusted input`. From then on, shell commands that are not read-only, `web_fetch` of a new address, MCP tools that can change things, and writes to memory, skills, `AGENTS.md` or `HANDOFF.md` ask first in every mode. An "always" from before does not cover them; a new "always" for the exact command does. Full mode warns instead, and sub-agents are refused these actions. Reading and editing workspace files works as before. If `settings.json`, a `.solv/.ignore` or `.solv/.toolsignore` changes during that time, solv asks whether to keep the change, and "no" puts the earlier version back (Full mode and `--prompt` runs keep it with a warning). `/clear` removes the marker; `--resume` and compaction keep it.
 - solv also reads skills from `~/.agents/skills` in your user folder, the folder that other coding CLIs and skill installers use. Same name: a workspace skill wins, then `.solv/skills`, then `~/.agents/skills`, then a built-in skill.
 - solv warns at start when two skills in one skills folder have the same name, and names the one it uses.
@@ -758,3 +778,4 @@ First public demo build.
 [0.21.2]: https://github.com/jovianindustries/solventius-harness/releases/tag/v0.21.2
 [0.21.3]: https://github.com/jovianindustries/solventius-harness/releases/tag/v0.21.3
 [0.21.4]: https://github.com/jovianindustries/solventius-harness/releases/tag/v0.21.4
+[0.21.5]: https://github.com/jovianindustries/solventius-harness/releases/tag/v0.21.5

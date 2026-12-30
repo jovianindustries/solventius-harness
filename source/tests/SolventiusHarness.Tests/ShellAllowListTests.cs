@@ -99,6 +99,14 @@ public class ShellAllowListTests
     [InlineData("ls ../..")]
     [InlineData(@"gci -Path:C:\")]
     [InlineData("dir /s")]
+    [InlineData("ls .'.'/.'.'")]
+    [InlineData("dir .\"\".\\.\"\"")]
+    [InlineData("ls \"\"/etc")]
+    [InlineData("dir \u201c\\Users\u201d")]
+    [InlineData("ls \u2018/etc\u2019")]
+    [InlineData("git diff -O/etc/passwd")]
+    [InlineData("git show :")]
+    [InlineData("git show HEAD:")]
     public void Other_commands_are_not_allowed(string command)
     {
         Assert.False(ShellAllowList.IsReadOnly(command));
@@ -112,5 +120,16 @@ public class ShellAllowListTests
         Assert.True(ShellAllowList.IsReadOnly("ls src", p => p == "src"));
         Assert.False(ShellAllowList.IsReadOnly("git show HEAD:secrets/key.txt", p => !p.StartsWith("secrets")));
         Assert.True(ShellAllowList.IsReadOnly("git show HEAD:src/a.cs", p => !p.StartsWith("secrets")));
+        Assert.False(ShellAllowList.IsReadOnly("git show :secrets/key.txt", p => !p.StartsWith("secrets")));
+        Assert.False(ShellAllowList.IsReadOnly("git show :0:secrets/key.txt", p => !p.StartsWith("secrets")));
+        Assert.True(ShellAllowList.IsReadOnly("git show :src/a.cs", p => !p.StartsWith("secrets")));
+        Assert.True(ShellAllowList.IsReadOnly("git show :0:src/a.cs", p => !p.StartsWith("secrets")));
+    }
+
+    [Fact]
+    public void Backslash_escapes_are_rejected_on_unix()
+    {
+        Assert.False(ShellAllowList.IsReadOnly(@"ls a/\.\./\.\./etc", null, isWindows: false));
+        Assert.False(ShellAllowList.IsReadOnly(@"git diff a/\.\./outside", null, isWindows: false));
     }
 }

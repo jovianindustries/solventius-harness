@@ -372,6 +372,22 @@ public class SettingsFileTests : IDisposable
     }
 
     [Fact]
+    public async Task Concurrent_models_of_a_backend_defaults_to_false_and_loads_from_snake_case()
+    {
+        Assert.False(new Backends().ConcurrentModels);
+
+        await File.WriteAllTextAsync(SettingsPath, """
+            {"user_settings":{"backends":[
+              {"id":"multi","endpoint":"http://localhost:11434/","concurrent_models":true},
+              {"id":"single","endpoint":"http://localhost:8080/"}]}}
+            """, TestContext.Current.CancellationToken);
+        var (settings, _, _) = await SettingsFile.LoadOrCreateAsync(SettingsPath);
+
+        Assert.True(settings!.UserSettings.Backends![0].ConcurrentModels);
+        Assert.False(settings.UserSettings.Backends[1].ConcurrentModels);
+    }
+
+    [Fact]
     public async Task Private_defaults_to_false_and_loads_from_snake_case()
     {
         Assert.False(new UserSettings().Private);

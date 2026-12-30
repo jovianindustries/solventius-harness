@@ -65,42 +65,44 @@ public static partial class WebMcp
 
     public static (int Status, string Json) Post(McpManager? mcp, JsonElement body, Func<string?> save, string credentialsPath)
     {
+        return PostAsync(mcp, body, save, credentialsPath, CancellationToken.None).GetAwaiter().GetResult();
+    }
+
+    public static Task<(int Status, string Json)> PostAsync(McpManager? mcp, JsonElement body, Func<string?> save, string credentialsPath, CancellationToken ct = default)
+    {
         if (mcp is null)
         {
-            return (400, Error("MCP is not available in this session."));
+            return Task.FromResult((400, Error("MCP is not available in this session.")));
         }
         string action = Text(body, "action");
         return action switch
         {
-            "test" => Test(mcp, body),
-            "save" => SaveServer(mcp, body, save, credentialsPath),
-            "remove" => Remove(mcp, body, save),
-            "retry" => Retry(mcp, body),
-            _ => (400, Error($"Unknown action '{action}'."))
+            "test" => TestAsync(mcp, body, ct),
+            "save" => SaveServerAsync(mcp, body, save, credentialsPath, ct),
+            "remove" => RemoveAsync(mcp, body, save, ct),
+            "retry" => RetryAsync(mcp, body, ct),
+            _ => Task.FromResult((400, Error($"Unknown action '{action}'.")))
         };
     }
 
-    private static (int, string) Test(McpManager mcp, JsonElement body)
+    private static async Task<(int, string)> TestAsync(McpManager mcp, JsonElement body, CancellationToken ct)
     {
         var (config, name, problem, secret, secretName) = Read(mcp, body);
         if (problem != null)
         {
             return (400, Error(problem));
         }
+        Dictionary<string, string>? overrides = null;
         if (secret != null && secretName != null)
         {
             Secrets.Add(secret);
-            string pattern = $"${{{secretName}}}";
-            config = config! with
-            {
-                Headers = config.Headers?.ToDictionary(h => h.Key, h => h.Value.Replace(pattern, secret)),
-                Env = config.Env?.ToDictionary(e => e.Key, e => e.Value.Replace(pattern, secret))
-            };
+            overrides = new Dictionary<string, string> { [secretName] = secret };
         }
-        using var cts = new CancellationTokenSource(TestLimit);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(TestLimit);
         try
         {
-            var (ok, message, tools) = mcp.TestAsync(name!, config!, cts.Token).GetAwaiter().GetResult();
+            var (ok, message, tools) = await mcp.TestAsync(name!, config!, cts.Token, overrides);
             return (200, new JsonObject
             {
                 ["ok"] = ok,
@@ -108,13 +110,13 @@ public static partial class WebMcp
                 ["tools"] = new JsonArray([.. tools.Select(t => (JsonNode)t)])
             }.ToJsonString());
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             return (200, new JsonObject { ["ok"] = false, ["message"] = $"No answer within {TestLimit.TotalSeconds:0} s.", ["tools"] = new JsonArray() }.ToJsonString());
         }
     }
 
-    private static (int, string) SaveServer(McpManager mcp, JsonElement body, Func<string?> save, string credentialsPath)
+    private static async Task<(int, string)> SaveServerAsync(McpManager mcp, JsonElement body, Func<string?> save, string credentialsPath, CancellationToken ct)
     {
         var (config, name, problem, secret, secretName) = Read(mcp, body);
         if (problem != null)
@@ -131,10 +133,19 @@ public static partial class WebMcp
         }
         if (secret != null && secretName != null)
         {
-            Credentials.Save(credentialsPath, secretName, secret);
+            try
+            {
+                Credentials.Save(credentialsPath, secretName, secret);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                return (500, Error($"Could not save token: {e.Message}"));
+            }
         }
+        List<KeyValuePair<string, McpServerConfig>>? snapshot = null;
         mcp.EditSettings(servers =>
         {
+            snapshot = [.. servers];
             var old = original.Length > 0 ? servers.Keys.FirstOrDefault(k => k.Equals(original, StringComparison.OrdinalIgnoreCase)) : null;
             if (old is null)
             {
@@ -157,31 +168,83 @@ public static partial class WebMcp
         });
         if (save() is { } error)
         {
+            if (snapshot != null)
+            {
+                mcp.EditSettings(servers =>
+                {
+                    servers.Clear();
+                    foreach (var (key, value) in snapshot)
+                    {
+                        servers[key] = value;
+                    }
+                });
+            }
             return (500, Error(error));
         }
-        mcp.ApplySettingsAsync(CancellationToken.None).Wait(ApplyWait);
+        await ApplyBestEffortAsync(mcp, ct);
         return (200, "{\"ok\":true}");
     }
 
-    private static (int, string) Remove(McpManager mcp, JsonElement body, Func<string?> save)
+    private static async Task<(int, string)> RemoveAsync(McpManager mcp, JsonElement body, Func<string?> save, CancellationToken ct)
     {
         if (mcp.FindKey(Text(body, "name")) is not { } key)
         {
             return (400, Error("No such server."));
         }
-        mcp.EditSettings(servers => servers.Remove(key));
+        List<KeyValuePair<string, McpServerConfig>>? snapshot = null;
+        mcp.EditSettings(servers =>
+        {
+            snapshot = [.. servers];
+            servers.Remove(key);
+        });
         if (save() is { } error)
         {
+            if (snapshot != null)
+            {
+                mcp.EditSettings(servers =>
+                {
+                    servers.Clear();
+                    foreach (var (k, value) in snapshot)
+                    {
+                        servers[k] = value;
+                    }
+                });
+            }
             return (500, Error(error));
         }
-        mcp.ApplySettingsAsync(CancellationToken.None).Wait(ApplyWait);
+        await ApplyBestEffortAsync(mcp, ct);
         return (200, "{\"ok\":true}");
     }
 
-    private static (int, string) Retry(McpManager mcp, JsonElement body)
+    private static async Task ApplyBestEffortAsync(McpManager mcp, CancellationToken ct)
     {
-        var task = mcp.RetryAsync(Text(body, "name"), CancellationToken.None);
-        string message = task.Wait(TestLimit) ? task.Result : "Still connecting. Look again in a moment.";
+        try
+        {
+            await mcp.ApplySettingsAsync(CancellationToken.None).WaitAsync(ApplyWait, ct);
+        }
+        catch (TimeoutException)
+        {
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+        }
+    }
+
+    private static async Task<(int, string)> RetryAsync(McpManager mcp, JsonElement body, CancellationToken ct)
+    {
+        string message;
+        try
+        {
+            message = await mcp.RetryAsync(Text(body, "name"), CancellationToken.None).WaitAsync(TestLimit, ct);
+        }
+        catch (TimeoutException)
+        {
+            message = "Still connecting. Look again in a moment.";
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            message = "Still connecting. Look again in a moment.";
+        }
         return (200, new JsonObject { ["ok"] = true, ["message"] = message }.ToJsonString());
     }
 
@@ -192,7 +255,18 @@ public static partial class WebMcp
         {
             return (null, null, badName, null, null);
         }
-        var existing = mcp.FindKey(Text(body, "original")) is { } originalKey ? mcp.Find(originalKey)?.Config : null;
+        McpServerConfig? existing = null;
+        string originalName = Text(body, "original");
+        if (originalName.Length > 0)
+        {
+            mcp.EditSettings(servers =>
+            {
+                if (servers.Keys.FirstOrDefault(k => k.Equals(originalName, StringComparison.OrdinalIgnoreCase)) is { } k)
+                {
+                    existing = servers[k];
+                }
+            });
+        }
         var config = existing is null ? new McpServerConfig() : existing with { };
         if (Text(body, "kind") == "url")
         {
@@ -236,19 +310,27 @@ public static partial class WebMcp
             if (config.Url != null)
             {
                 string header = Text(body, "token_header").Trim();
+                if (header.Length > 0 && !HeaderName().IsMatch(header))
+                {
+                    return (null, null, $"'{header}' is not a valid HTTP header name.", null, null);
+                }
                 bool bearer = header.Length == 0 || header.Equals("Authorization", StringComparison.OrdinalIgnoreCase);
-                config.Headers = new() { [bearer ? "Authorization" : header] = bearer ? $"Bearer {placeholder}" : placeholder };
+                var headers = config.Headers?.Where(h => !h.Value.Contains("${")).ToDictionary(h => h.Key, h => h.Value) ?? [];
+                headers[bearer ? "Authorization" : header] = bearer ? $"Bearer {placeholder}" : placeholder;
+                config.Headers = headers;
                 config.Env = null;
             }
             else
             {
-                config.Env = new(config.Env ?? []) { [tokenVar] = placeholder };
+                var env = config.Env?.Where(e => !e.Value.Contains("${")).ToDictionary(e => e.Key, e => e.Value) ?? [];
+                env[tokenVar] = placeholder;
+                config.Env = env;
                 config.Headers = null;
             }
         }
         else if (TokenVariable(config) != null)
         {
-            config.Headers = null;
+            config.Headers = config.Headers?.Where(h => !h.Value.Contains("${")).ToDictionary(h => h.Key, h => h.Value) is { Count: > 0 } keptHeaders ? keptHeaders : null;
             config.Env = config.Env?.Where(e => !e.Value.Contains("${")).ToDictionary(e => e.Key, e => e.Value) is { Count: > 0 } kept ? kept : null;
         }
         return (config, name, null, secret.Length > 0 && tokenVar.Length > 0 ? secret : null, tokenVar.Length > 0 ? tokenVar : null);
@@ -274,4 +356,7 @@ public static partial class WebMcp
 
     [GeneratedRegex("^[A-Za-z_][A-Za-z0-9_]*$")]
     private static partial Regex VariableName();
+
+    [GeneratedRegex("^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$")]
+    private static partial Regex HeaderName();
 }

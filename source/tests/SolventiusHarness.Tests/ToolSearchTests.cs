@@ -42,18 +42,38 @@ public class ToolSearchTests : IDisposable
     }
 
     [Fact]
-    public async Task Select_loads_the_named_tools_and_returns_their_parameters()
+    public async Task Select_loads_the_named_tools_and_returns_names_without_duplicate_schemas()
     {
         Candidates(new Named("unity__paint", "Paint. More."), new Named("unity__move", "Move."));
 
-        var result = await Search(new { query = "select:unity__paint, nope" });
+        var result = await Search(new { query = "select:unity__paint, unity__paint, nope" });
 
-        Assert.StartsWith("ok: loaded 1 tool(s)", result);
-        Assert.Contains("unity__paint: Paint. More.", result);
-        Assert.Contains("\"x\"", result);
+        Assert.StartsWith("ok: loaded 1 tool(s): unity__paint; call them from your next step", result);
+        Assert.DoesNotContain("Paint. More.", result);
+        Assert.DoesNotContain("\"x\"", result);
+        Assert.DoesNotContain("parameters:", result);
         Assert.Contains("not found: nope", result);
         Assert.True(_ws.Session.DeferredTools.IsLoaded("unity__paint"));
         Assert.False(_ws.Session.DeferredTools.IsLoaded("unity__move"));
+        Assert.True(_ws.Session.DeferredTools.TakeChanged());
+    }
+
+    [Fact]
+    public async Task Repeat_select_reports_already_loaded_tools_without_marking_changed()
+    {
+        Candidates(new Named("unity__paint", "Paint. More."), new Named("unity__move", "Move."));
+
+        await Search(new { query = "select:unity__paint" });
+        Assert.True(_ws.Session.DeferredTools.TakeChanged());
+
+        var repeat = await Search(new { query = "select:unity__paint" });
+
+        Assert.Equal("ok: already loaded: unity__paint; call them from your next step", repeat);
+        Assert.False(_ws.Session.DeferredTools.TakeChanged());
+
+        var mixed = await Search(new { query = "select:unity__paint, unity__move" });
+
+        Assert.Equal("ok: loaded 1 tool(s): unity__move; already loaded: unity__paint; call them from your next step", mixed);
         Assert.True(_ws.Session.DeferredTools.TakeChanged());
     }
 
@@ -64,7 +84,7 @@ public class ToolSearchTests : IDisposable
 
         var result = await Search(new { query = "image", max_results = 2 });
 
-        Assert.True(result.IndexOf("figma__image_fill:", StringComparison.Ordinal) < result.IndexOf("figma__export:", StringComparison.Ordinal));
+        Assert.True(result.IndexOf("figma__image_fill", StringComparison.Ordinal) < result.IndexOf("figma__export", StringComparison.Ordinal));
         Assert.DoesNotContain("figma__other", result);
     }
 

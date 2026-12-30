@@ -22,7 +22,7 @@ public interface IUserInterface
     void ShowReasoning(string text, bool expanded);
     void ShowToolCall(string name, string arguments);
     void ShowToolResult(string name, string result, ResultView view);
-    void ShowStats(Timings timings, int contextSize);
+    void ShowStats(Timings? timings, int contextSize);
     void ShowTurnMetrics(TurnMetrics metrics);
     void ShowContext(int used, int contextSize);
     void ClearScreen();

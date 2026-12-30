@@ -302,6 +302,16 @@ public class RunShellTests : IDisposable
         var texts = names.Select(n => File.ReadAllText(Path.Combine(_ws.Root, n!))).ToHashSet();
         Assert.Equal(Enumerable.Range(0, 20).Select(i => $"output {i}").ToHashSet(), texts);
     }
+
+    [Fact]
+    public async Task Missing_working_directory_returns_error_instead_of_throwing()
+    {
+        _ws.Session.WorkspaceRoot = Path.Combine(_ws.Root, "does-not-exist");
+
+        var result = await _ws.Run(new RunShell(), new { command = "echo hi" });
+
+        Assert.StartsWith("error:", result);
+    }
 }
 
 [Collection(nameof(ConsoleCollection))]

@@ -883,4 +883,58 @@ public sealed class WebModuleTests : IDisposable
     {
         await WebModule.SelfTestAsync();
     }
+
+    [Fact]
+    public void Invalid_port_or_bind_returns_error_instead_of_throwing()
+    {
+        using var server = new WebServer(new WebUi(), () => new WebState([], null, [], "", null, "1.0"), "0123456789abcdef0123456789abcdef");
+
+        Assert.NotNull(server.Start("127.0.0.1", 0, "ws"));
+        Assert.NotNull(server.Start("127.0.0.1", 70000, "ws"));
+        Assert.NotNull(server.Start("http://127.0.0.1", WebServerTests.FreePort(), "ws"));
+    }
+
+    [Fact]
+    public async Task Empty_or_spoofed_image_upload_is_refused_and_pages_send_no_referrer()
+    {
+        const string token = "0123456789abcdef0123456789abcdef";
+        using var server = new WebServer(new WebUi(), () => new WebState([], null, [], "", null, "1.0"), token)
+        {
+            SettingsPostAsync = (_, _, _) => throw new InvalidOperationException("boom")
+        };
+        string? error = "not started";
+        for (int attempt = 0; attempt < 10 && error != null; attempt++)
+        {
+            error = server.Start("127.0.0.1", WebServerTests.FreePort(), "hardening-ws");
+        }
+        Assert.Null(error);
+        var root = $"http://localhost:{server.Port}{server.Path}";
+        var ct = TestContext.Current.CancellationToken;
+        using var http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
+
+        using var redirect = await http.GetAsync($"{root}?t={token}", ct);
+        Assert.Equal("no-referrer", Assert.Single(redirect.Headers.GetValues("Referrer-Policy")));
+
+        using var pageReq = new HttpRequestMessage(HttpMethod.Get, root);
+        pageReq.Headers.Add("Cookie", $"{server.CookieName}={server.CookieValue}");
+        using var page = await http.SendAsync(pageReq, ct);
+        Assert.Equal("no-referrer", Assert.Single(page.Headers.GetValues("Referrer-Policy")));
+
+        using var emptyReq = new HttpRequestMessage(HttpMethod.Post, root + "api/image") { Content = new ByteArrayContent([]) };
+        emptyReq.Headers.Add("Cookie", $"{server.CookieName}={server.CookieValue}");
+        emptyReq.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("image/png");
+        using var emptyResp = await http.SendAsync(emptyReq, ct);
+        Assert.Equal(HttpStatusCode.UnsupportedMediaType, emptyResp.StatusCode);
+
+        using var fakeReq = new HttpRequestMessage(HttpMethod.Post, root + "api/image") { Content = new ByteArrayContent("not a png"u8.ToArray()) };
+        fakeReq.Headers.Add("Cookie", $"{server.CookieName}={server.CookieValue}");
+        fakeReq.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("image/png");
+        using var fakeResp = await http.SendAsync(fakeReq, ct);
+        Assert.Equal(HttpStatusCode.UnsupportedMediaType, fakeResp.StatusCode);
+
+        using var crashReq = new HttpRequestMessage(HttpMethod.Post, root + "api/settings") { Content = new StringContent("{}", Encoding.UTF8, "application/json") };
+        crashReq.Headers.Add("Cookie", $"{server.CookieName}={server.CookieValue}");
+        using var crashResp = await http.SendAsync(crashReq, ct);
+        Assert.Equal(HttpStatusCode.InternalServerError, crashResp.StatusCode);
+    }
 }

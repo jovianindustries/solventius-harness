@@ -2,7 +2,7 @@ namespace SolventiusHarness.Tools;
 
 public static class ShellAllowList
 {
-    private static readonly char[] Forbidden = [';', '&', '|', '<', '>', '`', '$', '(', ')', '{', '}', '\n', '\r'];
+    private static readonly char[] Forbidden = [';', '&', '|', '<', '>', '`', '$', '(', ')', '{', '}', '\n', '\r', '\0', '\u0085', '\u2028', '\u2029', '\u2018', '\u2019', '\u201A', '\u201B', '\u201C', '\u201D', '\u201E', '\u201F'];
 
     private static readonly char[] ListForbidden = [':', ',', '~'];
 
@@ -30,13 +30,21 @@ public static class ShellAllowList
 
     public static bool IsReadOnly(string command, Func<string, bool>? insideWorkspace = null)
     {
+        return IsReadOnly(command, insideWorkspace, OperatingSystem.IsWindows());
+    }
+
+    public static bool IsReadOnly(string command, Func<string, bool>? insideWorkspace, bool isWindows)
+    {
         if (string.IsNullOrWhiteSpace(command) || command.IndexOfAny(Forbidden) >= 0)
         {
             return false;
         }
+        if (!isWindows && command.Contains('\\'))
+        {
+            return false;
+        }
 
-        string[] words = command.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries).Select(w => w.Trim('"', '\'')).ToArray();
-        if (words.Any(w => w.Length == 0))
+        if (SplitWords(command) is not { Length: > 0 } words)
         {
             return false;
         }
@@ -61,6 +69,60 @@ public static class ShellAllowList
         return GitReaders.Contains(words[1]) && rest.All(w => IsGitArgument(w, insideWorkspace));
     }
 
+    private static string[]? SplitWords(string command)
+    {
+        var words = new List<string>();
+        int i = 0;
+        while (i < command.Length)
+        {
+            while (i < command.Length && command[i] is ' ' or '\t')
+            {
+                i++;
+            }
+            if (i >= command.Length)
+            {
+                break;
+            }
+            if (command[i] is '"' or '\'')
+            {
+                char quote = command[i++];
+                int start = i;
+                while (i < command.Length && command[i] != quote)
+                {
+                    if (command[i] is '"' or '\'')
+                    {
+                        return null;
+                    }
+                    i++;
+                }
+                if (i >= command.Length || i == start)
+                {
+                    return null;
+                }
+                words.Add(command[start..i]);
+                i++;
+                if (i < command.Length && command[i] is not (' ' or '\t'))
+                {
+                    return null;
+                }
+            }
+            else
+            {
+                int start = i;
+                while (i < command.Length && command[i] is not (' ' or '\t'))
+                {
+                    if (command[i] is '"' or '\'')
+                    {
+                        return null;
+                    }
+                    i++;
+                }
+                words.Add(command[start..i]);
+            }
+        }
+        return [.. words];
+    }
+
     private static bool IsListArgument(string word, Func<string, bool>? insideWorkspace)
     {
         if (word.IndexOfAny(ListForbidden) >= 0)
@@ -79,14 +141,23 @@ public static class ShellAllowList
         }
         if (word.StartsWith('-'))
         {
-            return !word.StartsWith("-o", StringComparison.Ordinal);
+            return !word.StartsWith("-o", StringComparison.OrdinalIgnoreCase);
         }
         if (word.StartsWith('~') || IsDrive(word))
         {
             return false;
         }
+        if (word.StartsWith(':'))
+        {
+            string rest = word[1..];
+            if (rest.Length >= 2 && rest[0] is >= '0' and <= '3' && rest[1] == ':')
+            {
+                rest = rest[2..];
+            }
+            return rest.Length > 0 && IsWorkspacePath(rest, insideWorkspace);
+        }
         int colon = word.IndexOf(':');
-        return colon > 0 ? IsWorkspacePath(word[(colon + 1)..], insideWorkspace) : IsWorkspacePath(word, insideWorkspace);
+        return colon > 0 ? word[(colon + 1)..] is { Length: > 0 } after && IsWorkspacePath(after, insideWorkspace) : IsWorkspacePath(word, insideWorkspace);
     }
 
     private static bool IsWorkspacePath(string word, Func<string, bool>? insideWorkspace)

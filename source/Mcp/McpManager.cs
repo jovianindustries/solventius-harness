@@ -41,7 +41,7 @@ public sealed partial class McpManager : IAsyncDisposable
     private readonly UserSettings _settings;
     private readonly ILogger? _log;
     private readonly Func<string> _workingDirectory;
-    private readonly HttpClient _http = new() { Timeout = Timeout.InfiniteTimeSpan };
+    private readonly HttpClient _http = new(new SocketsHttpHandler { AllowAutoRedirect = false }) { Timeout = Timeout.InfiniteTimeSpan };
     private readonly Lock _lock = new();
     private readonly List<McpServerState> _servers = [];
     private readonly ConcurrentQueue<string> _notices = new();
@@ -171,27 +171,42 @@ public sealed partial class McpManager : IAsyncDisposable
         CancellationTokenSource? stop = null;
         try
         {
-            if (server.Client is { IsOpen: true } current && current != broken && !server.Dirty)
+            McpClient? old;
+            lock (_lock)
             {
-                return null;
-            }
-            if (server.Client is { } old)
-            {
+                if (_disposed || !_servers.Contains(server))
+                {
+                    return null;
+                }
+                if (server.Client is { IsOpen: true } current && current != broken && !server.Dirty)
+                {
+                    return null;
+                }
+                old = server.Client;
                 server.Client = null;
+                server.Dirty = false;
+            }
+            if (old != null)
+            {
                 await old.DisposeAsync();
             }
-            server.Dirty = false;
             if (server.Config.Disabled)
             {
                 server.Status = McpStatus.Off;
                 server.Error = null;
+                server.Tools = [];
+                server.AllToolNames = [];
                 UpdateTools();
                 return null;
             }
-            server.Status = McpStatus.Connecting;
             stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
             lock (_lock)
             {
+                if (_disposed || !_servers.Contains(server))
+                {
+                    return null;
+                }
+                server.Status = McpStatus.Connecting;
                 server.Stop = stop;
             }
             var limit = TimeoutOf(server.Config);
@@ -201,19 +216,28 @@ public sealed partial class McpManager : IAsyncDisposable
             await client.InitializeAsync(timer.Token);
             var definitions = await client.ListToolsAsync(timer.Token);
             var tools = BuildTools(server, definitions);
-            if (_disposed || !IsCurrent(server))
+            bool attached;
+            lock (_lock)
             {
-                await client.DisposeAsync();
+                attached = !_disposed && _servers.Contains(server) && !server.Dirty && !server.Config.Disabled;
+                if (attached)
+                {
+                    server.Client = client;
+                    client = null;
+                    server.ServerInfo = server.Client.ServerName is { } info ? $"{info} {server.Client.ServerVersion}".Trim() : null;
+                    server.AllToolNames = [.. definitions.Select(d => JsonRpc.Text(d["name"])!)];
+                    server.Tools = tools;
+                    server.Status = McpStatus.Connected;
+                    server.Error = null;
+                }
+            }
+            if (!attached)
+            {
+                await client!.DisposeAsync();
+                client = null;
                 return null;
             }
-            server.Client = client;
-            client = null;
-            server.ServerInfo = server.Client.ServerName is { } info ? $"{info} {server.Client.ServerVersion}".Trim() : null;
-            server.AllToolNames = [.. definitions.Select(d => JsonRpc.Text(d["name"])!)];
-            server.Tools = tools;
-            server.Status = McpStatus.Connected;
-            server.Error = null;
-            _log?.LogInfo($"MCP server {server.Name} connected ({server.ServerInfo ?? "no name"}, protocol {server.Client.ProtocolVersion}): {server.AllToolNames.Count} tool(s), {server.Tools.Count} enabled");
+            _log?.LogInfo($"MCP server {server.Name} connected ({server.ServerInfo ?? "no name"}, protocol {server.Client!.ProtocolVersion}): {server.AllToolNames.Count} tool(s), {server.Tools.Count} enabled");
             UpdateTools();
             return null;
         }
@@ -336,14 +360,6 @@ public sealed partial class McpManager : IAsyncDisposable
         server.Status = McpStatus.Failed;
     }
 
-    private bool IsCurrent(McpServerState server)
-    {
-        lock (_lock)
-        {
-            return _servers.Contains(server);
-        }
-    }
-
     public async Task<string> RetryAsync(string? name, CancellationToken ct)
     {
         await ApplySettingsAsync(ct);
@@ -386,27 +402,24 @@ public sealed partial class McpManager : IAsyncDisposable
 
     public async Task ApplySettingsAsync(CancellationToken ct)
     {
-        foreach (var removed in SyncServers())
+        foreach (var client in SyncServers())
         {
-            if (removed.Client is { } client)
-            {
-                removed.Client = null;
-                await client.DisposeAsync();
-            }
+            await client.DisposeAsync();
         }
+        UpdateTools();
         var dirty = Servers.Where(s => s.Dirty).ToList();
         await Task.WhenAll(dirty.Select(s => ConnectAsync(s, null, ct)));
         UpdateTools();
     }
 
-    public async Task<(bool Ok, string Message, IReadOnlyList<string> Tools)> TestAsync(string name, McpServerConfig config, CancellationToken ct)
+    public async Task<(bool Ok, string Message, IReadOnlyList<string> Tools)> TestAsync(string name, McpServerConfig config, CancellationToken ct, IReadOnlyDictionary<string, string>? secretOverrides = null)
     {
         var server = new McpServerState(name, config with { Disabled = false });
         McpClient? client = null;
         try
         {
             var limit = TimeoutOf(config);
-            client = new McpClient(CreateTransport(server), limit);
+            client = new McpClient(CreateTransport(server, secretOverrides), limit);
             using var timer = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timer.CancelAfter(limit);
             await client.InitializeAsync(timer.Token);
@@ -478,14 +491,24 @@ public sealed partial class McpManager : IAsyncDisposable
         return names.Count == 0 ? "There are none yet." : $"Servers: {string.Join(", ", names)}.";
     }
 
-    private List<McpServerState> SyncServers()
+    private List<McpClient> SyncServers()
     {
-        List<McpServerState> removed;
+        var removedClients = new List<McpClient>();
         var stops = new List<CancellationTokenSource>();
         lock (_lock)
         {
-            removed = _servers.Where(s => !_settings.McpServers.ContainsKey(s.Name)).ToList();
-            stops.AddRange(removed.Select(s => s.Stop).OfType<CancellationTokenSource>());
+            foreach (var removed in _servers.Where(s => !_settings.McpServers.ContainsKey(s.Name)))
+            {
+                if (removed.Stop is { } stop)
+                {
+                    stops.Add(stop);
+                }
+                if (removed.Client is { } client)
+                {
+                    removed.Client = null;
+                    removedClients.Add(client);
+                }
+            }
             var ordered = new List<McpServerState>();
             foreach (var (name, config) in _settings.McpServers)
             {
@@ -499,6 +522,11 @@ public sealed partial class McpManager : IAsyncDisposable
                 {
                     existing.Config = config;
                     existing.Dirty = true;
+                    existing.Tools = [];
+                    if (config.Disabled)
+                    {
+                        existing.AllToolNames = [];
+                    }
                     if (existing.Stop is { } stop)
                     {
                         stops.Add(stop);
@@ -510,7 +538,7 @@ public sealed partial class McpManager : IAsyncDisposable
             _servers.AddRange(ordered);
         }
         StopConnecting(stops);
-        return removed;
+        return removedClients;
     }
 
     private List<McpTool> BuildTools(McpServerState server, List<JsonObject> definitions)
@@ -551,7 +579,7 @@ public sealed partial class McpManager : IAsyncDisposable
         }
     }
 
-    private IMcpTransport CreateTransport(McpServerState server)
+    private IMcpTransport CreateTransport(McpServerState server, IReadOnlyDictionary<string, string>? overrides = null)
     {
         if (TransportFactory is { } factory)
         {
@@ -560,12 +588,12 @@ public sealed partial class McpManager : IAsyncDisposable
         var config = server.Config;
         if (!string.IsNullOrWhiteSpace(config.Url))
         {
-            string address = Expand(config.Url.Trim(), secret: false);
+            string address = Expand(config.Url.Trim(), secret: false, overrides);
             if (!Uri.TryCreate(address, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
             {
                 throw new McpException($"'{config.Url}' is not an http or https address");
             }
-            var headers = (config.Headers ?? []).ToDictionary(h => h.Key, h => Expand(h.Value, secret: true));
+            var headers = (config.Headers ?? []).ToDictionary(h => h.Key, h => Expand(h.Value, secret: true, overrides));
             return new HttpTransport(_http, uri, headers, Log);
         }
         if (!string.IsNullOrWhiteSpace(config.Command))
@@ -577,10 +605,10 @@ public sealed partial class McpManager : IAsyncDisposable
             }
             foreach (var (key, value) in config.Env ?? [])
             {
-                env[key] = Expand(value, secret: true);
+                env[key] = Expand(value, secret: true, overrides);
             }
-            var args = (config.Args ?? []).Select(a => Expand(a, secret: false)).ToList();
-            return StdioTransport.Start(Expand(config.Command.Trim(), secret: false), args, env, _workingDirectory(), Log);
+            var args = (config.Args ?? []).Select(a => Expand(a, secret: false, overrides)).ToList();
+            return StdioTransport.Start(Expand(config.Command.Trim(), secret: false, overrides), args, env, _workingDirectory(), Log);
         }
         throw new McpException($"the MCP server {server.Name} needs a url or a command in settings.json");
     }
@@ -590,12 +618,12 @@ public sealed partial class McpManager : IAsyncDisposable
         _log?.LogInfo(text);
     }
 
-    public string Expand(string value, bool secret = true)
+    public string Expand(string value, bool secret = true, IReadOnlyDictionary<string, string>? overrides = null)
     {
         return VariablePattern().Replace(value, match =>
         {
             string name = match.Groups[1].Value;
-            string? resolved = BackendProvider.ReadEnvironment(name);
+            string? resolved = overrides != null && overrides.TryGetValue(name, out var over) ? over : BackendProvider.ReadEnvironment(name);
             if (string.IsNullOrEmpty(resolved))
             {
                 resolved = Credentials.Read(CredentialsPath, name);
@@ -652,7 +680,44 @@ public sealed partial class McpManager : IAsyncDisposable
             parts.Add(command.Trim());
         }
         parts.AddRange(args ?? []);
-        return string.Join(" ", parts.Select(p => p.Length == 0 || p.Any(char.IsWhiteSpace) || p.Contains('"') ? $"\"{p.Replace("\"", "\\\"")}\"" : p));
+        return string.Join(" ", parts.Select(QuoteCommandPart));
+    }
+
+    private static string QuoteCommandPart(string part)
+    {
+        if (part.Length > 0 && !part.Any(char.IsWhiteSpace) && !part.Contains('"') && !part.Contains('\''))
+        {
+            return part;
+        }
+        var quoted = new StringBuilder(part.Length + 4);
+        quoted.Append('"');
+        int slashes = 0;
+        foreach (char c in part)
+        {
+            if (c == '\\')
+            {
+                slashes++;
+                continue;
+            }
+            if (c == '"')
+            {
+                quoted.Append('\\', slashes * 2 + 1).Append('"');
+                slashes = 0;
+                continue;
+            }
+            if (slashes > 0)
+            {
+                quoted.Append('\\', slashes);
+                slashes = 0;
+            }
+            quoted.Append(c);
+        }
+        if (slashes > 0)
+        {
+            quoted.Append('\\', slashes * 2);
+        }
+        quoted.Append('"');
+        return quoted.ToString();
     }
 
     public static List<string> SplitCommandLine(string text)
@@ -666,12 +731,32 @@ public sealed partial class McpManager : IAsyncDisposable
             char c = text[i];
             if (quote != '\0')
             {
-                if (c == '\\' && quote == '"' && i + 1 < text.Length && text[i + 1] == '"')
+                if (c == '\\' && quote == '"')
                 {
-                    current.Append('"');
-                    i++;
+                    int slashes = 0;
+                    while (i + slashes < text.Length && text[i + slashes] == '\\')
+                    {
+                        slashes++;
+                    }
+                    if (i + slashes < text.Length && text[i + slashes] == '"')
+                    {
+                        current.Append('\\', slashes / 2);
+                        if (slashes % 2 == 1)
+                        {
+                            current.Append('"');
+                        }
+                        else
+                        {
+                            quote = '\0';
+                        }
+                        i += slashes;
+                        continue;
+                    }
+                    current.Append('\\', slashes);
+                    i += slashes - 1;
+                    continue;
                 }
-                else if (c == quote)
+                if (c == quote)
                 {
                     quote = '\0';
                 }
@@ -727,19 +812,33 @@ public sealed partial class McpManager : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        _disposed = true;
-        foreach (var server in Servers)
+        var stops = new List<CancellationTokenSource>();
+        var clients = new List<McpClient>();
+        lock (_lock)
         {
-            if (server.Client is { } client)
+            _disposed = true;
+            foreach (var server in _servers)
             {
-                server.Client = null;
-                try
+                if (server.Stop is { } stop)
                 {
-                    await client.DisposeAsync();
+                    stops.Add(stop);
                 }
-                catch (Exception e) when (e is InvalidOperationException or IOException)
+                if (server.Client is { } client)
                 {
+                    server.Client = null;
+                    clients.Add(client);
                 }
+            }
+        }
+        StopConnecting(stops);
+        foreach (var client in clients)
+        {
+            try
+            {
+                await client.DisposeAsync();
+            }
+            catch (Exception e) when (e is InvalidOperationException or IOException)
+            {
             }
         }
         _http.Dispose();

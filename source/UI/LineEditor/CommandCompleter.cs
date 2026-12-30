@@ -77,21 +77,66 @@ public class CommandCompleter(Func<IReadOnlyList<CommandSpec>> commands, Func<st
                 ? partial
                 : partial[..(partial.Length - Path.GetFileName(partial).Length)];
             string prefix = partial[folder.Length..];
+            var comparison = Tools.ToolContext.PathComparison;
             string fullRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
-            string search = Path.GetFullPath(Path.Combine(fullRoot, folder));
-            if (!Directory.Exists(search) || !(search + Path.DirectorySeparatorChar).StartsWith(fullRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            string rootBoundary = Path.EndsInDirectorySeparator(fullRoot) ? fullRoot : fullRoot + Path.DirectorySeparatorChar;
+            string search = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(fullRoot, folder)));
+            bool inside(string candidate, string baseDir, string boundary) =>
+                candidate.Equals(baseDir, comparison) || candidate.StartsWith(boundary, comparison);
+
+            if (!Directory.Exists(search) || !inside(search, fullRoot, rootBoundary))
+            {
+                return [];
+            }
+
+            if (Tools.ToolContext.RealPath(fullRoot) is not { } realRoot || Tools.ToolContext.RealPath(search) is not { } realSearch)
+            {
+                return [];
+            }
+            string realBoundary = Path.EndsInDirectorySeparator(realRoot) ? realRoot : realRoot + Path.DirectorySeparatorChar;
+            if (!inside(realSearch, realRoot, realBoundary))
             {
                 return [];
             }
 
             var ignores = Core.WorkspaceIgnores.For(fullRoot, Core.AppFolder.Current);
+            string relSearch = Path.GetRelativePath(fullRoot, search).Replace('\\', '/');
+            if (relSearch != "." && ignores.IsBlocked(relSearch, true))
+            {
+                return [];
+            }
+
             string Rel(FileSystemInfo e) => Path.GetRelativePath(fullRoot, e.FullName).Replace('\\', '/');
+            bool AllowedEntry(FileSystemInfo e)
+            {
+                if (!e.Name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+                    || (!prefix.StartsWith('.') && e.Name.StartsWith('.'))
+                    || e.Name.Any(char.IsWhiteSpace))
+                {
+                    return false;
+                }
+                if (Core.WorkspaceIgnores.IsControlFile(fullRoot, e.FullName))
+                {
+                    return false;
+                }
+                string rel = Rel(e);
+                bool isDir = e is DirectoryInfo;
+                if ((isDir && ignores.IsSkipped(rel, true)) || ignores.IsBlocked(rel, isDir))
+                {
+                    return false;
+                }
+                if (Tools.ToolContext.IsLink(e.FullName))
+                {
+                    if (Tools.ToolContext.RealPath(e.FullName) is not { } realTarget || !inside(realTarget, realRoot, realBoundary))
+                    {
+                        return false;
+                    }
+                }
+                return true;
+            }
+
             return new DirectoryInfo(search).EnumerateFileSystemInfos()
-                .Where(e => e.Name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
-                            && (prefix.StartsWith('.') || !e.Name.StartsWith('.'))
-                            && !e.Name.Any(char.IsWhiteSpace)
-                            && !(e is DirectoryInfo && ignores.IsSkipped(Rel(e), true))
-                            && !ignores.Blocked.Matches(Rel(e), e is DirectoryInfo))
+                .Where(AllowedEntry)
                 .Take(MaxScanned)
                 .OrderBy(e => e is FileInfo)
                 .ThenBy(e => e.Name, StringComparer.OrdinalIgnoreCase)

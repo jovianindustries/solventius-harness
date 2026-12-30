@@ -18,8 +18,29 @@ public class OpenAi(string? apiKey) : IInferenceBackend
     private static readonly string[] Gpt5Levels = ["minimal", "low", "medium", "high"];
     private static readonly string[] Gpt5PointLevels = ["none", "low", "medium", "high", "xhigh"];
 
+    private readonly Lock _summaryLock = new();
+    private bool _summaryRejected;
+
     public BackendType Type { get; } = BackendType.OpenAi;
     public string? ModelListError { get; private set; }
+
+    private bool SummaryRejected
+    {
+        get
+        {
+            lock (_summaryLock)
+            {
+                return _summaryRejected;
+            }
+        }
+        set
+        {
+            lock (_summaryLock)
+            {
+                _summaryRejected = value;
+            }
+        }
+    }
 
     public Task<int?> GetCtxSizeAsync(HttpClient httpClient, string id, CancellationToken ct)
     {
@@ -44,44 +65,30 @@ public class OpenAi(string? apiKey) : IInferenceBackend
 
     public async Task<ChatResult> SendChatAsync(HttpClient httpClient, ChatRequest request, ModelThinking? thinking, CancellationToken ct, IChatStream? stream = null)
     {
-        try
+        bool includeSummary = !SummaryRejected;
+        var result = await SendOnceAsync(httpClient, request, thinking, includeSummary, ct, stream);
+        if (includeSummary && result.Status == 400 && !result.ContextExceeded && result.Error?.Contains("summary", StringComparison.OrdinalIgnoreCase) == true)
         {
-            var json = BuildRequest(request, thinking);
+            SummaryRejected = true;
+            result = await SendOnceAsync(httpClient, request, thinking, false, ct, stream);
+        }
+        return result;
+    }
+
+    private Task<ChatResult> SendOnceAsync(HttpClient httpClient, ChatRequest request, ModelThinking? thinking, bool includeSummary, CancellationToken ct, IChatStream? stream)
+    {
+        return BackendHttp.PostChatAsync(httpClient, ResponsesPath, () =>
+        {
+            var json = BuildRequest(request, thinking, includeSummary);
             if (stream is not null)
             {
                 json["stream"] = true;
             }
-            using var message = new HttpRequestMessage(HttpMethod.Post, ResponsesPath) { Content = new StringContent(json.ToJsonString(), Encoding.UTF8, "application/json") };
-            AddApiKey(message);
-            var completion = stream is null ? HttpCompletionOption.ResponseContentRead : HttpCompletionOption.ResponseHeadersRead;
-            using HttpResponseMessage resp = await httpClient.SendAsync(message, completion, ct);
-            if (stream is not null && resp.IsSuccessStatusCode && BackendHttp.IsEventStream(resp))
-            {
-                return await BackendHttp.ReadStreamAsync(resp, new OpenAiResponsesStream(stream), BackendHttp.IdleTimeout(httpClient), "Bad response (no output)", ct);
-            }
-            string text = await resp.Content.ReadAsStringAsync(ct);
-
-            if (!resp.IsSuccessStatusCode)
-            {
-                return RateLimit.Failure(resp, text);
-            }
-
-            var response = ParseResponse(text);
-            return response is null
-                ? new ChatResult(null, $"Bad response (no output): {text}")
-                : new ChatResult(response);
-        }
-        catch (OperationCanceledException e) when (!ct.IsCancellationRequested)
-        {
-            return new ChatResult(null, "Request timed out. Raise request_timeout in settings.json if the model needs longer.", null, e);
-        }
-        catch (Exception e) when (e is not OperationCanceledException)
-        {
-            return new ChatResult(null, $"Request failed: {e.Message}", null, e);
-        }
+            return json.ToJsonString();
+        }, ParseResponse, "Bad response (no output)", ct, AddApiKey, stream is null ? null : new OpenAiResponsesStream(stream));
     }
 
-    public static JsonObject BuildRequest(ChatRequest request, ModelThinking? thinking)
+    public static JsonObject BuildRequest(ChatRequest request, ModelThinking? thinking, bool includeSummary = false)
     {
         var instructions = new List<string>();
         var input = new JsonArray();
@@ -96,15 +103,22 @@ public class OpenAi(string? apiKey) : IInferenceBackend
 
             if (message.Role == Role.Tool)
             {
-                input.Add((JsonNode)new JsonObject { ["type"] = "function_call_output", ["call_id"] = message.ToolCallId, ["output"] = message.Content ?? "" });
                 if (message.Images is { Count: > 0 } toolImages)
                 {
-                    var imageParts = new JsonArray { (JsonNode)new JsonObject { ["type"] = "input_text", ["text"] = OpenAiChat.ToolImagesText } };
+                    var outputParts = new JsonArray();
+                    if (!string.IsNullOrEmpty(message.Content))
+                    {
+                        outputParts.Add((JsonNode)new JsonObject { ["type"] = "input_text", ["text"] = message.Content });
+                    }
                     foreach (var image in toolImages)
                     {
-                        imageParts.Add((JsonNode)new JsonObject { ["type"] = "input_image", ["image_url"] = image.DataUrl });
+                        outputParts.Add((JsonNode)new JsonObject { ["type"] = "input_image", ["image_url"] = image.DataUrl });
                     }
-                    input.Add((JsonNode)new JsonObject { ["role"] = Role.User, ["content"] = imageParts });
+                    input.Add((JsonNode)new JsonObject { ["type"] = "function_call_output", ["call_id"] = message.ToolCallId, ["output"] = outputParts });
+                }
+                else
+                {
+                    input.Add((JsonNode)new JsonObject { ["type"] = "function_call_output", ["call_id"] = message.ToolCallId, ["output"] = message.Content ?? "" });
                 }
                 continue;
             }
@@ -192,9 +206,19 @@ public class OpenAi(string? apiKey) : IInferenceBackend
         }
 
         var effort = Effort(request.Model, thinking);
-        if (effort != null)
+        bool requestSummary = includeSummary && effort != "none" && thinking?.Enabled != false && KnownThinkingLevels(request.Model) != null;
+        if (effort != null || requestSummary)
         {
-            body["reasoning"] = new JsonObject { ["effort"] = effort };
+            var reasoning = new JsonObject();
+            if (effort != null)
+            {
+                reasoning["effort"] = effort;
+            }
+            if (requestSummary)
+            {
+                reasoning["summary"] = "auto";
+            }
+            body["reasoning"] = reasoning;
         }
 
         return body;
@@ -218,7 +242,10 @@ public class OpenAi(string? apiKey) : IInferenceBackend
             {
                 continue;
             }
-            items.Add(JsonDocument.Parse(item.ToJsonString()).RootElement.Clone());
+            using (var document = JsonDocument.Parse(item.ToJsonString()))
+            {
+                items.Add(document.RootElement.Clone());
+            }
             switch ((string?)item["type"])
             {
                 case "message":
@@ -261,12 +288,12 @@ public class OpenAi(string? apiKey) : IInferenceBackend
         {
             Id = (string?)root["id"],
             Model = (string?)root["model"],
-            Usage = new Usage
+            Usage = usage is null ? null : new Usage
             {
-                PromptTokens = (int?)usage?["input_tokens"],
-                CompletionTokens = (int?)usage?["output_tokens"],
-                TotalTokens = (int?)usage?["total_tokens"],
-                PromptTokensDetails = new PromptTokensDetails { CachedTokens = (int?)usage?["input_tokens_details"]?["cached_tokens"] },
+                PromptTokens = (int?)usage["input_tokens"],
+                CompletionTokens = (int?)usage["output_tokens"],
+                TotalTokens = (int?)usage["total_tokens"],
+                PromptTokensDetails = new PromptTokensDetails { CachedTokens = (int?)usage["input_tokens_details"]?["cached_tokens"] },
             },
             Choices =
             [

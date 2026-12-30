@@ -5,31 +5,77 @@ using SolventiusHarness.Tools;
 
 namespace SolventiusHarness.UI
 {
-    public class ConsoleUi : IUserInterface
+    public class ConsoleUi : IUserInterface, IDisposable
     {
+        private readonly Lock _outputLock = new();
         private CancellationTokenSource _turn = new();
         private readonly TurnStats _stats = new();
+        private readonly ConsoleCancelEventHandler? _cancelHandler;
+        private bool _disposed;
 
-        public ConsoleUi()
+        public ConsoleUi(bool handleCancelKey = true)
         {
-            Console.OutputEncoding = Encoding.UTF8;
-            Console.CancelKeyPress += (_, e) =>
+            try
             {
-                e.Cancel = true;
-                _turn.Cancel();
-            };
+                Console.OutputEncoding = Encoding.UTF8;
+            }
+            catch (IOException)
+            {
+            }
+            if (handleCancelKey)
+            {
+                _cancelHandler = (_, e) =>
+                {
+                    e.Cancel = true;
+                    CancelTurn();
+                };
+                Console.CancelKeyPress += _cancelHandler;
+            }
+        }
+
+        public void Dispose()
+        {
+            if (_disposed)
+            {
+                return;
+            }
+            _disposed = true;
+            if (_cancelHandler is not null)
+            {
+                Console.CancelKeyPress -= _cancelHandler;
+            }
+            Volatile.Read(ref _turn).Dispose();
+        }
+
+        private void CancelTurn()
+        {
+            try
+            {
+                Volatile.Read(ref _turn).Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
         }
 
         public CancellationToken GetTurnToken()
         {
-            _turn = new CancellationTokenSource();
-            return _turn.Token;
+            var next = new CancellationTokenSource();
+            var old = Interlocked.Exchange(ref _turn, next);
+            old.Dispose();
+            return next.Token;
+        }
+
+        public void StartTurn()
+        {
+            _stats.Begin();
         }
 
         public async Task<string?> ReadInputAsync(SessionMode mode, CancellationToken ct, string? target = null)
         {
             EndTurn();
-            var line = await Task.Run(() => ReadUserMessage(mode, target), ct);
+            ct.ThrowIfCancellationRequested();
+            var line = await Task.Run(() => ReadUserMessage(mode, target), ct).WaitAsync(ct);
             if (!string.IsNullOrWhiteSpace(line) && line[0] != '/')
             {
                 _stats.Begin();
@@ -44,78 +90,108 @@ namespace SolventiusHarness.UI
 
         public void ShowBtw(string question, string answer)
         {
-            Console.WriteLine($"btw › {question}");
-            Console.WriteLine(answer);
-            Console.WriteLine();
+            lock (_outputLock)
+            {
+                Console.WriteLine($"btw › {question}");
+                Console.WriteLine(answer);
+                Console.WriteLine();
+            }
         }
 
         public void ShowWelcome(string? model, string? endpoint, string? workspace, SessionMode mode, string? context = null)
         {
-            foreach (var line in AppLogo.Lines)
+            lock (_outputLock)
             {
-                Console.WriteLine(line);
+                foreach (var line in AppLogo.Lines)
+                {
+                    Console.WriteLine(line);
+                }
+                Console.WriteLine($"Solventius Harness {AppVersion.Text}");
+                Console.WriteLine($"model: {(string.IsNullOrEmpty(model) ? "none, pick one with /model" : model)}");
+                if (!string.IsNullOrEmpty(context))
+                {
+                    Console.WriteLine($"context: {context}");
+                }
+                Console.WriteLine($"endpoint: {endpoint}");
+                Console.WriteLine($"workspace: {workspace}");
+                Console.WriteLine($"mode: {mode}");
+                Console.WriteLine("/help for commands");
+                Console.WriteLine();
             }
-            Console.WriteLine($"Solventius Harness {AppVersion.Text}");
-            Console.WriteLine($"model: {(string.IsNullOrEmpty(model) ? "none, pick one with /model" : model)}");
-            if (!string.IsNullOrEmpty(context))
-            {
-                Console.WriteLine($"context: {context}");
-            }
-            Console.WriteLine($"endpoint: {endpoint}");
-            Console.WriteLine($"workspace: {workspace}");
-            Console.WriteLine($"mode: {mode}");
-            Console.WriteLine("/help for commands");
-            Console.WriteLine();
         }
 
         public void ShowError(string message)
         {
-            Console.ForegroundColor = ConsoleColor.Red;
-            Console.WriteLine($"Error: {message}");
-            Console.WriteLine();
-            ResetUi();
+            lock (_outputLock)
+            {
+                Console.ForegroundColor = ConsoleColor.Red;
+                Console.WriteLine($"Error: {message}");
+                Console.WriteLine();
+                ResetUi();
+            }
         }
 
-        public Task<ConfirmAnswer> ConfirmAsync(string description, Risk risk, CancellationToken ct)
+        public async Task<ConfirmAnswer> ConfirmAsync(string description, Risk risk, CancellationToken ct)
         {
+            ct.ThrowIfCancellationRequested();
             var kind = risk switch
             {
                 Risk.Destructive => "destructive",
                 Risk.Write => "write",
                 _ => "read-only"
             };
-            Console.ForegroundColor = risk switch
+            lock (_outputLock)
             {
-                Risk.Destructive => ConsoleColor.Red,
-                Risk.Write => ConsoleColor.Yellow,
-                _ => ConsoleColor.Gray
-            };
-            Console.WriteLine($"confirm · {kind}: {description}");
-            Console.Write($"{ConfirmAnswers.Prompt} ");
-            ResetUi();
-            var response = Console.ReadLine();
-            Console.WriteLine();
-            return Task.FromResult(ConfirmAnswers.Parse(response));
+                Console.ForegroundColor = risk switch
+                {
+                    Risk.Destructive => ConsoleColor.Red,
+                    Risk.Write => ConsoleColor.Yellow,
+                    _ => ConsoleColor.Gray
+                };
+                Console.WriteLine($"confirm · {kind}: {description}");
+                Console.Write($"{ConfirmAnswers.Prompt} ");
+                ResetUi();
+            }
+            var response = await Task.Run(Console.ReadLine, ct).WaitAsync(ct);
+            lock (_outputLock)
+            {
+                Console.WriteLine();
+            }
+            return ConfirmAnswers.Parse(response);
         }
 
-        public Task<string?> AskAsync(string question, CancellationToken ct)
+        public async Task<string?> AskAsync(string question, CancellationToken ct)
         {
-            Console.WriteLine(question);
-            Console.Write("> ");
-            ResetUi();
-            var response = Console.ReadLine();
-            Console.WriteLine();
-            return Task.FromResult(response);
+            ct.ThrowIfCancellationRequested();
+            lock (_outputLock)
+            {
+                Console.WriteLine(question);
+                Console.Write("> ");
+                ResetUi();
+            }
+            var response = await Task.Run(Console.ReadLine, ct).WaitAsync(ct);
+            lock (_outputLock)
+            {
+                Console.WriteLine();
+            }
+            return response;
         }
 
-        public Task<string?> AskSecretAsync(string question, CancellationToken ct)
+        public async Task<string?> AskSecretAsync(string question, CancellationToken ct)
         {
-            Console.WriteLine(question);
-            Console.Write("> ");
-            ResetUi();
-            var response = ConsoleSecret.Read();
-            Console.WriteLine();
-            return Task.FromResult(response);
+            ct.ThrowIfCancellationRequested();
+            lock (_outputLock)
+            {
+                Console.WriteLine(question);
+                Console.Write("> ");
+                ResetUi();
+            }
+            var response = await Task.Run(() => ConsoleSecret.Read(ct), ct).WaitAsync(ct);
+            lock (_outputLock)
+            {
+                Console.WriteLine();
+            }
+            return response;
         }
 
         public void ShowBusy(string label)
@@ -126,38 +202,53 @@ namespace SolventiusHarness.UI
         {
             if (!Console.IsOutputRedirected)
             {
-                Console.Clear();
+                lock (_outputLock)
+                {
+                    Console.Clear();
+                }
             }
         }
 
         public void ShowInfo(string message)
         {
-            Console.ForegroundColor = ConsoleColor.White;
-            Console.WriteLine($"Info: {message}");
-            Console.WriteLine();
-            ResetUi();
+            lock (_outputLock)
+            {
+                Console.ForegroundColor = ConsoleColor.White;
+                Console.WriteLine($"Info: {message}");
+                Console.WriteLine();
+                ResetUi();
+            }
         }
 
         public void ShowWarning(string message)
         {
-            Console.ForegroundColor = ConsoleColor.Yellow;
-            Console.WriteLine($"Warning: {message}");
-            Console.WriteLine();
-            ResetUi();
+            lock (_outputLock)
+            {
+                Console.ForegroundColor = ConsoleColor.Yellow;
+                Console.WriteLine($"Warning: {message}");
+                Console.WriteLine();
+                ResetUi();
+            }
         }
 
         public void ShowReasoning(string text, bool expanded)
         {
-            Console.ForegroundColor = ConsoleColor.DarkGray;
-            Console.WriteLine(expanded ? $"{text} [{text.Length} chars]" : $"(thought, {text.Length} chars)");
-            Console.WriteLine();
-            ResetUi();
+            lock (_outputLock)
+            {
+                Console.ForegroundColor = ConsoleColor.DarkGray;
+                Console.WriteLine(expanded ? $"{text} [{text.Length} chars]" : $"(thought, {text.Length} chars)");
+                Console.WriteLine();
+                ResetUi();
+            }
         }
 
         public void ShowUserMessage(string text)
         {
-            Console.WriteLine($">> {text}");
-            Console.WriteLine();
+            lock (_outputLock)
+            {
+                Console.WriteLine($">> {text}");
+                Console.WriteLine();
+            }
         }
 
         public void ShowReply(string text)
@@ -166,10 +257,13 @@ namespace SolventiusHarness.UI
             {
                 return;
             }
-            Console.ForegroundColor = ConsoleColor.DarkYellow;
-            Console.WriteLine($"{text}");
-            Console.WriteLine();
-            ResetUi();
+            lock (_outputLock)
+            {
+                Console.ForegroundColor = ConsoleColor.DarkYellow;
+                Console.WriteLine($"{text}");
+                Console.WriteLine();
+                ResetUi();
+            }
         }
 
         public void ShowStats(Timings? timings, int contextSize)
@@ -190,9 +284,12 @@ namespace SolventiusHarness.UI
         public void ShowToolCall(string name, string arguments)
         {
             _stats.AddTool();
-            Console.ForegroundColor = ConsoleColor.Magenta;
-            Console.WriteLine($"→ {name}({arguments})");
-            ResetUi();
+            lock (_outputLock)
+            {
+                Console.ForegroundColor = ConsoleColor.Magenta;
+                Console.WriteLine($"→ {name}({arguments})");
+                ResetUi();
+            }
         }
 
         private void EndTurn()
@@ -203,18 +300,24 @@ namespace SolventiusHarness.UI
                 return;
             }
 
-            Console.ForegroundColor = ConsoleColor.DarkGray;
-            Console.WriteLine(string.Join(" · ", parts));
-            Console.WriteLine();
-            ResetUi();
+            lock (_outputLock)
+            {
+                Console.ForegroundColor = ConsoleColor.DarkGray;
+                Console.WriteLine(string.Join(" · ", parts));
+                Console.WriteLine();
+                ResetUi();
+            }
         }
 
         public void ShowToolResult(string name, string result, ResultView view)
         {
-            Console.ForegroundColor = ConsoleColor.DarkMagenta;
-            Console.WriteLine(view != ResultView.Summary ? $"Tool \"{name}\" returned: {result}" : $"  └ {ToolViews.ResultSummary(name, result).Text}");
-            Console.WriteLine();
-            ResetUi();
+            lock (_outputLock)
+            {
+                Console.ForegroundColor = ConsoleColor.DarkMagenta;
+                Console.WriteLine(view != ResultView.Summary ? $"Tool \"{name}\" returned: {result}" : $"  └ {ToolViews.ResultSummary(name, result).Text}");
+                Console.WriteLine();
+                ResetUi();
+            }
         }
 
         private void ResetUi()
@@ -224,16 +327,22 @@ namespace SolventiusHarness.UI
 
         private string? ReadUserMessage(SessionMode mode, string? target)
         {
-            Console.Write(target is null ? $"{mode} >> " : $"{mode} · {target} >> ");
-            var line = Console.ReadLine();
-            if (line is null)
+            lock (_outputLock)
             {
-                Console.ResetColor();
-                return null;
+                Console.Write(target is null ? $"{mode} >> " : $"{mode} · {target} >> ");
             }
-            if (!string.IsNullOrWhiteSpace(line))
+            var line = Console.ReadLine();
+            lock (_outputLock)
             {
-                Console.WriteLine();
+                if (line is null)
+                {
+                    Console.ResetColor();
+                    return null;
+                }
+                if (!string.IsNullOrWhiteSpace(line))
+                {
+                    Console.WriteLine();
+                }
             }
             return line;
         }

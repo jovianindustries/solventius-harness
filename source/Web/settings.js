@@ -49,8 +49,15 @@ function fieldRow(f) {
     control = document.createElement("input");
     control.type = "checkbox";
     control.checked = !!value;
-    control.onchange = () => {
-      if (f.command) { post("input", { text: "/" + f.command + " " + (control.checked ? "on" : "off") }); f.value = control.checked; renderSettings(); return; }
+    control.onchange = async () => {
+      if (f.command) {
+        const next = control.checked;
+        control.disabled = true;
+        const ok = await post("input", { text: "/" + f.command + " " + (next ? "on" : "off") });
+        control.disabled = false;
+        if (ok) { f.value = next; renderSettings(); } else { control.checked = !!f.value; showSettingsError("Could not change " + f.label + "."); }
+        return;
+      }
       setPref(f, control.checked);
     };
     label.prepend(control);
@@ -67,7 +74,7 @@ function fieldRow(f) {
       control = document.createElement("input");
       control.type = "number"; control.min = f.min; control.max = f.max; control.step = 1;
       control.value = value;
-      control.oninput = () => setPref(f, control.value === "" ? f.value : Number(control.value));
+      control.oninput = () => setPref(f, control.value === "" ? "" : Number(control.value));
     } else {
       control = document.createElement(f.multiline ? "textarea" : "input");
       if (!f.multiline) control.type = "text";
@@ -83,9 +90,15 @@ function fieldRow(f) {
   if (value !== f.default) {
     const reset = el("button", "link", "Reset to default (" + shown(f, f.default) + ")");
     reset.type = "button";
-    reset.onclick = () => {
-      if (f.command) { post("input", { text: "/" + f.command + " " + (f.default ? "on" : "off") }); f.value = f.default; }
-      else setPref(f, f.default);
+    reset.onclick = async () => {
+      if (f.command) {
+        reset.disabled = true;
+        const ok = await post("input", { text: "/" + f.command + " " + (f.default ? "on" : "off") });
+        reset.disabled = false;
+        if (ok) { f.value = f.default; renderSettings(); } else showSettingsError("Could not reset " + f.label + ".");
+        return;
+      }
+      setPref(f, f.default);
       renderSettings();
     };
     help.append(" ", reset);
@@ -118,7 +131,14 @@ async function settingsPost(path, body) {
   } catch { return { ok: false, body: { error: "The harness does not answer." } }; }
 }
 
+function showSettingsError(message) {
+  prefs.errors[""] = message;
+  renderSettingsFooter();
+}
+
 function runFromSettings(command, value) {
+  if (Object.keys(prefs.changed).length && !confirm("Leave settings without saving your changes?")) return;
+  prefs.changed = {};
   $("settingsDialog").close();
   run(command, value);
 }
@@ -143,13 +163,17 @@ function modelsTab(d) {
     const row = el("div", "pref-item");
     const name = el("div", "grow");
     name.append(el("div", "", m.id), el("div", "pref-help", m.endpoint + (m.context_size ? " · context " + m.context_size : "") + (m.vision === true ? " · sees images" : m.vision === false ? " · no images" : "")));
+    const removeBtn = smallButton("Remove", "danger", async () => {
+      if (!confirm("Remove " + m.id + " from your models?")) return;
+      removeBtn.disabled = true;
+      const r = await settingsPost("user-models", { action: "remove", index: i });
+      if (!r.ok) { removeBtn.disabled = false; showSettingsError(r.body.error || "Could not remove the model."); return; }
+      delete prefs.errors[""];
+      await loadSettings(); renderSettings();
+    });
     row.append(name,
       smallButton("Edit", "", () => { prefs.editing = { index: i }; renderSettings(); }),
-      smallButton("Remove", "danger", async () => {
-        if (!confirm("Remove " + m.id + " from your models?")) return;
-        const r = await settingsPost("user-models", { action: "remove", index: i });
-        if (r.ok) { await loadSettings(); renderSettings(); }
-      }));
+      removeBtn);
     mine.appendChild(row);
   });
   if (prefs.editing && prefs.editing.index === -1) mine.appendChild(modelForm(d, {}, -1));
@@ -195,8 +219,9 @@ function modelForm(d, m, index) {
     if (vision.value) model.vision = vision.value === "true";
     const body = { action: index < 0 ? "add" : "edit", model };
     if (index >= 0) body.index = index;
+    save.disabled = true;
     const r = await settingsPost("user-models", body);
-    if (!r.ok) { error.textContent = r.body.error || "Could not save the model."; return; }
+    if (!r.ok) { save.disabled = false; error.textContent = r.body.error || "Could not save the model."; return; }
     prefs.editing = null;
     await loadSettings();
     renderSettings();
@@ -218,14 +243,20 @@ function serversTab(d) {
     name.append(el("div", "", (b.id || b.type || "server") + (b.type && b.id ? " · " + b.type : "")), el("div", "pref-help", (b.endpoint || "") + " · key: " + b.key));
     row.appendChild(name);
     if (["gemini", "claude", "openai"].includes(b.id) && !b.key_command) row.appendChild(smallButton("Change key", "", () => runFromSettings("setup", b.id), "Type a new API key"));
-    row.appendChild(smallButton("Remove", "danger", async () => {
+    const removeBtn = smallButton("Remove", "danger", async () => {
       if (!confirm("Remove the server " + (b.id || b.endpoint) + "? Its models go away after a restart.")) return;
+      removeBtn.disabled = true;
       const r = await settingsPost("backends", { index: i });
-      if (r.ok) { await loadSettings(); renderSettings(); }
-    }));
+      if (!r.ok) { removeBtn.disabled = false; showSettingsError(r.body.error || "Could not remove the server."); return; }
+      delete prefs.errors[""];
+      await loadSettings(); renderSettings();
+    });
+    row.appendChild(removeBtn);
     list.appendChild(row);
   });
   const add = smallButton("Add a server", "primary", () => {
+    if (Object.keys(prefs.changed).length && !confirm("Leave settings without saving your changes?")) return;
+    prefs.changed = {};
     $("settingsDialog").close();
     const setup = (cmds.list || []).find(c => c.command === "setup");
     if (setup) openCommand(setup); else run("setup");
@@ -248,14 +279,24 @@ function mcpTab(d) {
       : s.status === "connecting" ? "connecting…" : "not connected";
     name.append(el("div", "", s.name + (s.info ? " · " + s.info : "")), el("div", "pref-help", (s.kind === "url" ? s.url : s.command) + " · " + state));
     if (s.error && s.status === "failed") name.appendChild(el("div", "pref-error", s.error));
+    const retryBtn = smallButton("Retry", "", async () => {
+      retryBtn.disabled = true;
+      await mcpPost({ action: "retry", name: s.name });
+      await loadSettings();
+      renderSettings();
+    }, "Connect again");
+    const removeBtn = smallButton("Remove", "danger", async () => {
+      if (!confirm("Remove the MCP server " + s.name + "? Its tools go away.")) return;
+      removeBtn.disabled = true;
+      const r = await mcpPost({ action: "remove", name: s.name });
+      if (!r.ok) { removeBtn.disabled = false; return; }
+      await loadSettings();
+      renderSettings();
+    });
     row.append(dot, name,
       smallButton("Edit", "", () => { prefs.editing = { mcp: s.name }; renderSettings(); }),
-      smallButton("Retry", "", async () => { await mcpPost({ action: "retry", name: s.name }); await loadSettings(); renderSettings(); }, "Connect again"),
-      smallButton("Remove", "danger", async () => {
-        if (!confirm("Remove the MCP server " + s.name + "? Its tools go away.")) return;
-        const r = await mcpPost({ action: "remove", name: s.name });
-        if (r.ok) { await loadSettings(); renderSettings(); }
-      }));
+      retryBtn,
+      removeBtn);
     list.appendChild(row);
   });
   if (prefs.editing && prefs.editing.mcp === "") list.appendChild(mcpForm(null));
@@ -268,7 +309,8 @@ function mcpTab(d) {
 
 async function mcpPost(body) {
   const r = await settingsPost("mcp", body);
-  if (!r.ok) showBanner(r.body.error || "The MCP action failed.");
+  if (!r.ok) showSettingsError(r.body.error || "The MCP action failed.");
+  else delete prefs.errors[""];
   return r;
 }
 
@@ -323,26 +365,33 @@ function mcpForm(s) {
     const b = { action, original: editing ? s.name : "", name: name.value.trim(), kind: kind.value, url: url.value.trim(), command: command.value.trim(),
       read_only: readOnly.checked, disabled: off.checked, token_var: tokenVar.value.trim(), token_value: tokenValue.value, token_header: tokenHeader.value.trim() };
     if (toolNames.length && !toolNames.every(t => enabled.has(t))) b.enabled_tools = toolNames.filter(t => enabled.has(t));
+    else if (!toolNames.length && Array.isArray(s.enabled_tools) && s.enabled_tools.length) b.enabled_tools = s.enabled_tools;
     return b;
   };
   const test = smallButton("Test", "", async () => {
+    test.disabled = save.disabled = true;
     status.className = "pref-help"; status.textContent = "Testing…";
     const r = await settingsPost("mcp", body("test"));
+    test.disabled = save.disabled = false;
     if (!r.ok) { status.className = "pref-error"; status.textContent = r.body.error || "The test failed."; return; }
     status.className = r.body.ok ? "pref-ok" : "pref-error";
     status.textContent = r.body.message;
     if (r.body.ok) {
       const before = new Set(toolNames);
+      const keepAllowlist = !before.size && Array.isArray(s.enabled_tools) && s.enabled_tools.length > 0;
       toolNames = r.body.tools;
-      enabled = new Set(toolNames.filter(t => !before.has(t) || enabled.has(t)));
+      enabled = keepAllowlist
+        ? new Set(toolNames.filter(t => enabled.has(t)))
+        : new Set(toolNames.filter(t => !before.has(t) || enabled.has(t)));
       drawTools();
     }
   }, "Connect once and list the tools, without saving");
   const save = smallButton(editing ? "Save" : "Add", "primary", async () => {
     if (toolNames.length && !toolNames.some(t => enabled.has(t))) { status.className = "pref-error"; status.textContent = "Tick at least one tool, or turn the server off."; return; }
+    test.disabled = save.disabled = true;
     status.className = "pref-help"; status.textContent = "Saving and connecting…";
     const r = await settingsPost("mcp", body("save"));
-    if (!r.ok) { status.className = "pref-error"; status.textContent = r.body.error || "Could not save."; return; }
+    if (!r.ok) { test.disabled = save.disabled = false; status.className = "pref-error"; status.textContent = r.body.error || "Could not save."; return; }
     prefs.editing = null;
     await loadSettings();
     renderSettings();
@@ -394,18 +443,31 @@ function renderSettings() {
 function renderSettingsFooter() {
   const d = prefs.data;
   const count = Object.keys(prefs.changed).length;
-  $("prefSave").disabled = !count;
-  $("prefSave").textContent = count ? "Save (" + count + ")" : "Save";
+  $("prefSave").disabled = !count || !!prefs.saving;
+  $("prefSave").textContent = prefs.saving ? "Saving…" : count ? "Save (" + count + ")" : "Save";
   $("prefRestart").disabled = !d.can_restart;
   $("prefRestart").title = d.can_restart ? "Quit and start solv again with the same conversation, so saved settings apply" : "Restart works for a session started with solv --web-only. Quit solv in the terminal and start it again.";
-  $("prefStatus").textContent = Object.keys(prefs.errors).length ? "Fix the marked settings." : d.restart_needed ? "Saved. Restart to apply." : count ? "Not saved yet." : "";
-  $("prefStatus").className = Object.keys(prefs.errors).length ? "pref-error" : d.restart_needed ? "pref-ok" : "pref-help";
+  const errorKeys = Object.keys(prefs.errors);
+  let errorText = "";
+  if (prefs.errors[""]) errorText = prefs.errors[""];
+  else if (errorKeys.length) {
+    const otherTabs = [...new Set(errorKeys.map(k => (d.fields.find(f => f.key === k) || {}).tab).filter(t => t && t !== prefs.tab))];
+    errorText = otherTabs.length ? "Fix the marked settings (also in " + otherTabs.join(", ") + ")." : "Fix the marked settings.";
+  }
+  $("prefStatus").textContent = errorText || (d.restart_needed ? "Saved. Restart to apply." : count ? "Not saved yet." : "");
+  $("prefStatus").className = errorText ? "pref-error" : d.restart_needed ? "pref-ok" : "pref-help";
 }
 
 async function saveSettings() {
-  const r = await settingsPost("settings", { values: prefs.changed });
+  if (prefs.saving) return;
+  const sent = { ...prefs.changed };
+  prefs.saving = true;
+  renderSettingsFooter();
+  const r = await settingsPost("settings", { values: sent });
+  prefs.saving = false;
   if (!r.ok) { prefs.errors = r.body.errors || { "": r.body.error || "Could not save." }; renderSettings(); return; }
-  prefs.changed = {}; prefs.errors = {};
+  for (const [k, v] of Object.entries(sent)) if (prefs.changed[k] === v) delete prefs.changed[k];
+  prefs.errors = {};
   await loadSettings();
   renderSettings();
 }

@@ -63,12 +63,15 @@ public sealed class SubAgentLauncher(
                 : $"error: the limit of {SubAgent.MaxPerTurn} sub-agents you start on your own for this request is reached. user_asked does not count after a sub-agent result; ask the user if more are needed.";
         }
         CatalogModel active = main.Model;
-        (CatalogModel? chosen, bool onClassifier, string? error) = ChooseModel(request, active);
+        (CatalogModel? chosen, bool onClassifier, string? error) = ChooseModel(request, active, main.Http, main.Inference);
         if (chosen == null)
         {
             return error ?? "error: no model for the sub-agent.";
         }
-        if (request.Model != null && chosen.Id != active.Id && chosen.SameMachineAs(active) && !sessionData.SameMachineModelsAllowed)
+        bool sameConcurrentBackend = chosen.Backend?.Settings.ConcurrentModels == true
+            && active.Backend != null
+            && Equals(chosen.Backend.HttpClient.BaseAddress, active.Backend.HttpClient.BaseAddress);
+        if (request.Model != null && chosen.Id != active.Id && chosen.SameMachineAs(active) && !sameConcurrentBackend && !sessionData.SameMachineModelsAllowed)
         {
             if (sessionData.Headless != null)
             {
@@ -230,14 +233,14 @@ public sealed class SubAgentLauncher(
         return answer.IsAllowed();
     }
 
-    private (CatalogModel? Model, bool OnClassifier, string? Error) ChooseModel(SubAgentRequest request, CatalogModel active)
+    private (CatalogModel? Model, bool OnClassifier, string? Error) ChooseModel(SubAgentRequest request, CatalogModel active, HttpClient mainHttp, IInferenceBackend mainInference)
     {
         if (request.Model != null)
         {
             (CatalogModel? named, string? error) = catalog.Resolve(request.Model);
             return (named, false, error);
         }
-        if (request.Simple && classifier.SecondModel(active.Id) != null
+        if (request.Simple && classifier.SecondModel(active.Id, mainHttp, mainInference) != null
             && catalog.Find(classifier.ModelSetting) is { } small && small.Id != active.Id)
         {
             return (small, true, null);

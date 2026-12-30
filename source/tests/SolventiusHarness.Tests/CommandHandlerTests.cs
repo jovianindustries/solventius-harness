@@ -1806,4 +1806,125 @@ public class CommandHandlerTests : IDisposable
         Assert.Contains("--resume [id]", help);
         Assert.Contains("--continue", help);
     }
+
+    [Fact]
+    public void Revoke_clears_approved_while_untrusted()
+    {
+        _session.Approvals.Add("edit_file");
+        _session.ApprovedWhileUntrusted.Add("edit_file");
+        _session.Approvals.Add("delete_file_or_folder");
+        _session.ApprovedWhileUntrusted.Add("delete_file_or_folder");
+
+        _handler.ExecuteCommand("/revoke edit_file");
+        Assert.False(_session.ApprovedWhileUntrusted.Contains("edit_file"));
+        Assert.True(_session.ApprovedWhileUntrusted.Contains("delete_file_or_folder"));
+
+        _handler.ExecuteCommand("/revoke all");
+        Assert.Empty(_session.ApprovedWhileUntrusted);
+    }
+
+    [Fact]
+    public void Console_model_with_set_or_unset_does_not_mutate_settings()
+    {
+        int saved = 0;
+        _handler.SaveSettings = () => saved++;
+
+        _handler.ExecuteArguments(["--model", "set context_size=8192"], out var start);
+
+        Assert.False(start);
+        Assert.Equal(1, Environment.ExitCode);
+        Assert.Equal(0, saved);
+        Assert.All(_settings.UserSettings.UserModels, m => Assert.Null(m.ContextSize));
+    }
+
+    [Fact]
+    public void Execute_arguments_help_and_bad_trailing_flag_do_not_save_model()
+    {
+        int saved = 0;
+        _handler.SaveSettings = () => saved++;
+        var previous = _settings.AppState.ActiveModel;
+
+        var helpOutput = _handler.ExecuteArguments(["--model", "2", "--help"], out var startHelp);
+        Assert.False(startHelp);
+        Assert.Contains("Usage: solv", helpOutput);
+        Assert.Equal(0, saved);
+        Assert.Equal(previous, _settings.AppState.ActiveModel);
+
+        _handler.ExecuteArguments(["--model", "2", "--workspace", Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString())], out var startBad);
+        Assert.False(startBad);
+        Assert.Equal(1, Environment.ExitCode);
+        Assert.Equal(0, saved);
+        Assert.Equal(previous, _settings.AppState.ActiveModel);
+    }
+
+    [Fact]
+    public void Cost_page_refuses_non_http_url()
+    {
+        Assert.False(Browser.IsWebUrl("file:///C:/Windows/System32/calc.exe"));
+        Assert.False(Browser.IsWebUrl("calc.exe"));
+        Assert.True(Browser.IsWebUrl("https://console.anthropic.com/"));
+    }
+
+    [Fact]
+    public void Numeric_and_leading_zero_session_prefixes_resolve_by_id()
+    {
+        WithStore(("0001aaaa", 2, "Zero id"), ("1234bbbb", 1, "Numeric id"));
+        string? resumed = null;
+        _handler.ResumeSession = r => { resumed = r.Id; return $"resumed {r.Id}"; };
+
+        _handler.ExecuteCommand("/resume 0001");
+        Assert.Equal("0001aaaa", resumed);
+
+        _handler.ExecuteCommand("/resume 1234");
+        Assert.Equal("1234bbbb", resumed);
+    }
+
+    [Fact]
+    public void Set_workspace_trims_whitespace_and_surrounding_quotes()
+    {
+        string dir = Path.GetTempPath().TrimEnd(Path.DirectorySeparatorChar);
+
+        var output = _handler.ExecuteCommand($"/set-workspace   \"{dir}\"  ");
+
+        Assert.Contains("Workspace set to", output);
+        Assert.Equal(dir, _session.WorkspaceRoot);
+    }
+
+    [Fact]
+    public void Execute_command_handles_empty_and_multiline_btw()
+    {
+        Assert.Equal("No valid command provided", _handler.ExecuteCommand(""));
+        Assert.Equal("No valid command provided", _handler.ExecuteCommand("   "));
+
+        var output = _handler.ExecuteCommand("/btw\nwhat is this?");
+        Assert.Equal("Asking on the side…", output);
+        Assert.Equal("what is this?", _handler.TakeBtwRequest());
+    }
+
+    [Fact]
+    public void Session_mode_rejects_comma_separated_names()
+    {
+        var output = _handler.ExecuteCommand("/session-mode Plan, Edit");
+
+        Assert.StartsWith("Invalid session mode:", output);
+    }
+
+    [Fact]
+    public void Start_loop_allows_prompt_starting_with_loop_prefix_command()
+    {
+        var output = _handler.ExecuteCommand("/loop /loop-check");
+
+        Assert.StartsWith("Loop started:", output);
+    }
+
+    [Fact]
+    public void Restart_override_refusal_does_not_append_not_saved_warning()
+    {
+        _settings.UserSettings.Private = true;
+        _handler.RestartOverride = () => "Wait until solv finishes.";
+
+        var output = _handler.ExecuteCommand("/restart");
+
+        Assert.Equal("Wait until solv finishes.", output);
+    }
 }

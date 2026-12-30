@@ -56,22 +56,29 @@ public class CreateFile : ITool
         }
         using var fileLock = await context.SessionData.FileLocks.AcquireAsync(path, ct);
 
-        var dir = Path.GetDirectoryName(path);
-        if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+        try
         {
-            Directory.CreateDirectory(dir);
-        }
+            var dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
 
-        if (Directory.Exists(path))
+            if (Directory.Exists(path))
+            {
+                return $"error: {relPath} is a folder";
+            }
+            int? oldLines = File.Exists(path) ? ToolContext.GetLines(await File.ReadAllTextAsync(path, ct)).Count : null;
+            int newLines = ToolContext.GetLines(content).Count;
+
+            await File.WriteAllTextAsync(path, content, new UTF8Encoding(false), ct);
+            string done = oldLines is { } was ? $"ok: replaced {relPath} ({was} -> {newLines} lines)" : $"ok: created {relPath} ({newLines} lines)";
+            return context.WithSkillNote(done, path);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            return $"error: {relPath} is a folder";
+            return $"error: {e.Message}";
         }
-        int? oldLines = File.Exists(path) ? ToolContext.GetLines(await File.ReadAllTextAsync(path, ct)).Count : null;
-        int newLines = ToolContext.GetLines(content).Count;
-
-        await File.WriteAllTextAsync(path, content, new UTF8Encoding(false), ct);
-        string done = oldLines is { } was ? $"ok: replaced {relPath} ({was} -> {newLines} lines)" : $"ok: created {relPath} ({newLines} lines)";
-        return context.WithSkillNote(done, path);
     }
 
     public string? Describe(Dictionary<string, JsonElement> args, ToolContext context)

@@ -3,6 +3,15 @@ const previewLines = 12;
 const attachments = [];
 const sentImages = new Map();
 let previewing = null;
+let uploadingImages = 0;
+
+function clearSentImages() {
+  const activeUrls = new Set(attachments.filter(a => a.image && a.url).map(a => a.url));
+  for (const img of sentImages.values()) {
+    if (img.url && !activeUrls.has(img.url)) URL.revokeObjectURL(img.url);
+  }
+  sentImages.clear();
+}
 
 function fileBlock(file) {
   let fence = "```";
@@ -31,7 +40,11 @@ function renderChips() {
     const remove = el("button", "remove", "✕");
     remove.type = "button";
     remove.title = "Remove";
-    remove.onclick = () => { attachments.splice(i, 1); renderChips(); };
+    remove.onclick = () => {
+      attachments.splice(i, 1);
+      if (file.image && file.url && !sentImages.has(file.path)) URL.revokeObjectURL(file.url);
+      renderChips();
+    };
     chip.append(name, remove);
     return chip;
   }));
@@ -103,22 +116,46 @@ function extension(name) { const i = name.lastIndexOf("."); return i > 0 ? name.
 
 function binaryType(file) { return /^(image|audio|video|font)\//.test(file.type) || /zip|pdf|msword|officedocument|x-msdownload|x-7z|x-rar|gzip|x-tar/.test(file.type); }
 
+const utf8Strict = new TextDecoder("utf-8", { fatal: true });
+
+async function readTextFile(file) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  for (let i = 0; i < bytes.length; i++) if (bytes[i] === 0) return null;
+  try {
+    return utf8Strict.decode(bytes).replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/\n$/, "");
+  } catch {
+    return null;
+  }
+}
+
 async function attach(files) {
   const skipped = [];
   const overflow = [];
   for (const file of files) {
     if (imageTypes.includes(file.type)) {
-      if (attachments.filter(a => a.image).length >= maxImages) { overflow.push(file.name || "image"); continue; }
+      if (attachments.filter(a => a.image).length + uploadingImages >= maxImages) { overflow.push(file.name || "image"); continue; }
       if (file.size > maxImageBytes) { skipped.push(file.name + " (larger than 5 MB)"); continue; }
-      const path = await uploadImage(file);
+      uploadingImages++;
+      let path = null;
+      try {
+        path = await uploadImage(file);
+      } finally {
+        uploadingImages--;
+      }
       if (path) attachments.push({ name: file.name || "image", image: true, path, url: URL.createObjectURL(file) });
       else skipped.push(file.name + " (upload failed)");
       continue;
     }
     if (binaryType(file)) { skipped.push(file.name + " (not a text file)"); continue; }
     if (file.size > maxFileBytes) { skipped.push(file.name + " (larger than 256 KB)"); continue; }
-    const text = (await file.text()).replace(/^﻿/, "").replace(/\r\n/g, "\n").replace(/\n$/, "");
-    if (/[\u0000�]/.test(text)) { skipped.push(file.name + " (not a text file)"); continue; }
+    let text;
+    try {
+      text = await readTextFile(file);
+    } catch {
+      skipped.push(file.name + " (could not be read)");
+      continue;
+    }
+    if (text === null) { skipped.push(file.name + " (not a text file)"); continue; }
     attachments.push({ name: file.name, text, lines: text.split("\n").length });
   }
   if (overflow.length) add(el("div", "sys error", "Only " + maxImages + " images can be attached to one message. Not added: " + overflow.join(", ")));
@@ -164,11 +201,12 @@ function pick(i) {
   $("menu").children[menu.sel].scrollIntoView({ block: "nearest" });
 }
 
-function typedPart() { return input.value.slice(menu.start, input.selectionStart); }
+function typedPart() { return input.selectionStart < menu.start ? "" : input.value.slice(menu.start, input.selectionStart); }
 
 function accept(i) {
+  if (input.selectionStart < menu.start) { hideMenu(); return; }
   const value = menu.items[i].value;
-  const after = input.value.slice(input.selectionStart);
+  const after = input.value.slice(input.selectionEnd);
   input.value = input.value.slice(0, menu.start) + value + after;
   const caret = menu.start + value.length;
   input.setSelectionRange(caret, caret);

@@ -28,31 +28,32 @@ internal sealed class OpenAiResponsesStream(IChatStream? sink) : IStreamAssemble
             return true;
         }
 
-        switch (item.Name ?? (string?)data["type"])
+        string? kind = string.IsNullOrEmpty(item.Name) ? Text(data["type"]) : item.Name;
+        switch (kind)
         {
             case "response.output_text.delta":
-                if ((string?)data["delta"] is { Length: > 0 } text)
+                if (Text(data["delta"]) is { Length: > 0 } text)
                 {
                     sink?.Text(text);
                 }
                 break;
             case "response.reasoning_summary_text.delta":
-                if ((string?)data["delta"] is { Length: > 0 } reasoning)
+                if (Text(data["delta"]) is { Length: > 0 } reasoning)
                 {
                     sink?.Reasoning(reasoning);
                 }
                 break;
             case "response.output_item.added":
-                if (data["item"] is JsonObject added && (string?)added["type"] == "function_call" && (string?)added["id"] is { } addedId)
+                if (data["item"] is JsonObject added && Text(added["type"]) == "function_call" && Text(added["id"]) is { } addedId)
                 {
-                    _calls[addedId] = ((string?)added["name"] ?? "", 0);
+                    _calls[addedId] = (Text(added["name"]) ?? "", 0);
                     sink?.ToolCall(_calls[addedId].Name, 0);
                 }
                 break;
             case "response.function_call_arguments.delta":
-                if ((string?)data["item_id"] is { } id && _calls.TryGetValue(id, out var call))
+                if (Text(data["item_id"]) is { } id && _calls.TryGetValue(id, out var call))
                 {
-                    call.Chars += ((string?)data["delta"])?.Length ?? 0;
+                    call.Chars += Text(data["delta"])?.Length ?? 0;
                     _calls[id] = call;
                     sink?.ToolCall(call.Name, call.Chars);
                 }
@@ -62,7 +63,10 @@ internal sealed class OpenAiResponsesStream(IChatStream? sink) : IStreamAssemble
                 _response = data["response"]?.ToJsonString();
                 return false;
             case "response.failed":
-                Error = $"The server reported an error while streaming: {data["response"]?["error"]?.ToJsonString() ?? data.ToJsonString()}";
+                string failed = data["response"] is JsonObject failedResponse && failedResponse["error"] is { } err
+                    ? err.ToJsonString()
+                    : data.ToJsonString();
+                Error = $"The server reported an error while streaming: {failed}";
                 return false;
             case "error":
                 Error = $"The server reported an error while streaming: {data.ToJsonString()}";
@@ -74,5 +78,10 @@ internal sealed class OpenAiResponsesStream(IChatStream? sink) : IStreamAssemble
     public ChatResponse? Finish()
     {
         return _response is null ? null : OpenAi.ParseResponse(_response);
+    }
+
+    private static string? Text(JsonNode? node)
+    {
+        return node is JsonValue value && value.TryGetValue(out string? text) ? text : null;
     }
 }

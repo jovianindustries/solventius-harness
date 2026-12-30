@@ -307,7 +307,7 @@ public class SessionHandler
         return text.StartsWith("Follow the skill ", StringComparison.Ordinal) ? text.Split('\n')[0].TrimEnd(':') : text;
     }
 
-    public void RequestTitleIfNeeded(HttpClient? http, IInferenceBackend inference, ModelThinking? thinking, Classifier? classifier = null)
+    public void RequestTitleIfNeeded(HttpClient? http, IInferenceBackend inference, ModelThinking? thinking, Classifier? classifier = null, bool vision = true, bool parallelToolCalls = false)
     {
         if (!_saved || _titleRequested)
         {
@@ -323,15 +323,21 @@ public class SessionHandler
 
         string id = _sessionData.SessionId!;
         string fallback = FallbackTitle(history.Skip(1));
+        var messages = history
+            .Select(m => vision ? m : ContextHandler.WithoutImages(m))
+            .Select(m => m.Extra is null ? m : m with { Extra = new Dictionary<string, JsonElement>(m.Extra) })
+            .ToList();
+        messages.Add(new Message { Role = Role.User, Content = TitlePrompt });
         var request = new ChatRequest
         {
             Model = _chatRequest.Model,
             MaxTokens = _chatRequest.MaxTokens,
             Tools = _chatRequest.Tools,
-            ToolChoice = "none",
-            Messages = [.. history.Select(m => ContextHandler.WithoutImages(m)).Select(m => m.Extra is null ? m : m with { Extra = new Dictionary<string, JsonElement>(m.Extra) }), new Message { Role = Role.User, Content = TitlePrompt }]
+            ToolChoice = inference.IsLocal ? null : "none",
+            ParallelToolCalls = inference.IsLocal && parallelToolCalls ? true : null,
+            Messages = messages
         };
-        ClassifierTarget? second = classifier?.SecondModel(_chatRequest.Model);
+        ClassifierTarget? second = classifier?.SecondModel(_chatRequest.Model, http, inference);
         ChatRequest? shortRequest = second == null ? null : Classifier.TitleRequest(second.Model, TitlePrompt, FirstUserText(history), FirstReplyText(history));
         store.SetTitle(id, fallback);
         TitleTask = Task.Run(async () =>

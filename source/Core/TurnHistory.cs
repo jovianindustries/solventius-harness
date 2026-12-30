@@ -10,11 +10,14 @@ public sealed class TurnHistory(ChatRequest chat, SessionData sessionData, TurnI
     private readonly List<string> _carried = [];
     private readonly List<string> _results = [];
     private IReadOnlyList<string> _loadedBefore = [];
+    private string? _imageNote;
 
     public int Start { get; private set; }
     public bool Keep { get; set; }
     public bool Summarized { get; private set; }
     public string? ModeNote { get; set; }
+    public string? ToolsNote { get; set; }
+    public string? SubAgentsNote { get; set; }
     public bool CutOff { get; set; }
     public bool Interrupted { get; private set; }
 
@@ -23,10 +26,13 @@ public sealed class TurnHistory(ChatRequest chat, SessionData sessionData, TurnI
     public void Reset()
     {
         ModeNote = null;
+        ToolsNote = null;
+        SubAgentsNote = null;
         CutOff = false;
         Interrupted = false;
         _carried.Clear();
         _results.Clear();
+        _imageNote = null;
     }
 
     public void Carry(string note)
@@ -45,10 +51,25 @@ public sealed class TurnHistory(ChatRequest chat, SessionData sessionData, TurnI
     {
         _loadedBefore = sessionData.Skills.LoadedNames();
         sessionData.KnownUrls.AddFrom(message);
+        _imageNote = newImages.Count > 0 ? AttachedImageNote(newImages) : null;
+        if (_imageNote != null)
+        {
+            message = $"{_imageNote}\n\n{message}";
+        }
         if (ModeNote != null)
         {
             message = $"{ModeNote}\n\n{message}";
             ModeNote = null;
+        }
+        if (ToolsNote != null)
+        {
+            message = $"{ToolsNote}\n\n{message}";
+            ToolsNote = null;
+        }
+        if (SubAgentsNote != null)
+        {
+            message = $"{SubAgentsNote}\n\n{message}";
+            SubAgentsNote = null;
         }
         if (CutOff)
         {
@@ -115,8 +136,10 @@ public sealed class TurnHistory(ChatRequest chat, SessionData sessionData, TurnI
         {
             content = ContextHandler.WithoutTurnSummary(content);
         }
-        string carried = content.Length > message.Length && content.EndsWith(message, StringComparison.Ordinal)
-            ? content[..^message.Length].TrimEnd()
+        string fullMessage = _imageNote != null ? $"{_imageNote}\n\n{message}" : message;
+        _imageNote = null;
+        string carried = content.Length > fullMessage.Length && content.EndsWith(fullMessage, StringComparison.Ordinal)
+            ? content[..^fullMessage.Length].TrimEnd()
             : "";
         int keepFrom = carried.Length > 0 ? Start + 1 : Start;
         history.RemoveRange(keepFrom, history.Count - keepFrom);
@@ -174,4 +197,10 @@ public sealed class TurnHistory(ChatRequest chat, SessionData sessionData, TurnI
     }
 
     public bool HasWorkAfterStart => Messages.Count > Start + 1;
+
+    private static string AttachedImageNote(IReadOnlyList<ImagePart> images)
+    {
+        string names = string.Join(", ", images.Select(i => i.Name));
+        return $"[harness] Attached {images.Count} image(s) ({names}); they are already visible in this message — do not call read_file on them.";
+    }
 }

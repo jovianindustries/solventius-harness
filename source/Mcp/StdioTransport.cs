@@ -50,6 +50,10 @@ public sealed class StdioTransport : IMcpTransport
         };
         if (OperatingSystem.IsWindows() && IsBatchFile(file))
         {
+            if (file.IndexOfAny(['%', '"', '\r', '\n']) >= 0)
+            {
+                throw new McpTransportException($"the command '{file}' has a % or a quote, which a .cmd or .bat file cannot receive safely. Start the program directly (for example node with the script path)", delivered: false);
+            }
             if (args.FirstOrDefault(a => a.IndexOfAny(['%', '"', '\r', '\n']) >= 0) is { } unsafeArg)
             {
                 throw new McpTransportException($"the argument '{unsafeArg}' has a % or a quote, which a .cmd or .bat file cannot receive safely. Start the program directly (for example node with the script path)", delivered: false);
@@ -147,15 +151,14 @@ public sealed class StdioTransport : IMcpTransport
         }
         try
         {
-            await WriteAsync(message, ct);
-        }
-        catch (Exception e) when (e is IOException or ObjectDisposedException or InvalidOperationException)
-        {
-            _pending.TryRemove(id, out _);
-            throw new McpTransportException(ExitText(), delivered: false, e);
-        }
-        try
-        {
+            try
+            {
+                await WriteAsync(message, ct);
+            }
+            catch (Exception e) when (e is IOException or ObjectDisposedException or InvalidOperationException)
+            {
+                throw new McpTransportException(ExitText(), delivered: false, e);
+            }
             return await answer.Task.WaitAsync(ct);
         }
         finally
@@ -348,7 +351,7 @@ public sealed class StdioTransport : IMcpTransport
                 {
                     _process.StandardInput.Close();
                 }
-                catch (IOException)
+                catch (Exception e) when (e is IOException or InvalidOperationException or ObjectDisposedException)
                 {
                 }
                 using var wait = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));

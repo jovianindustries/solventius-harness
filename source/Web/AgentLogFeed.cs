@@ -17,9 +17,10 @@ public static class AgentLogFeed
         try
         {
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            long start = from < 0 || from > stream.Length ? 0 : from;
+            long length = stream.Length;
+            long start = from < 0 || from > length ? 0 : from;
             stream.Seek(start, SeekOrigin.Begin);
-            var buffer = new byte[(int)Math.Min(maxBytes, stream.Length - start)];
+            var buffer = new byte[(int)Math.Min(maxBytes, Math.Max(0, length - start))];
             int read = 0;
             while (read < buffer.Length)
             {

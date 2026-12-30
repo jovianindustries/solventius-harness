@@ -41,7 +41,10 @@ public sealed class HerdrUi : IUserInterface
         var exe = Environment.GetEnvironmentVariable("HERDR_BIN_PATH") is { Length: > 0 } path ? path : "herdr";
         var herdr = new HerdrUi(ui, paneId, args => RunAsync(exe, args))
         {
-            ResumeCommand = Path.GetFileNameWithoutExtension(Environment.ProcessPath) == typeof(HerdrUi).Assembly.GetName().Name
+            ResumeCommand = string.Equals(
+                Path.GetFileNameWithoutExtension(Environment.ProcessPath),
+                typeof(HerdrUi).Assembly.GetName().Name,
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)
                 ? CommandOnPath(Environment.ProcessPath, Environment.GetEnvironmentVariable("PATH"), Environment.GetEnvironmentVariable("PATHEXT"), OperatingSystem.IsWindows())
                 : null
         };
@@ -57,63 +60,89 @@ public sealed class HerdrUi : IUserInterface
         }
         session.WorkspaceChanged += ReportWorkspace;
         ReportWorkspace(session.WorkspaceRoot);
-        session.Ended += () => Release().Wait(TimeSpan.FromSeconds(1));
+        session.Ended += () =>
+        {
+            try
+            {
+                Release().Wait(TimeSpan.FromSeconds(1));
+            }
+            catch
+            {
+            }
+        };
     }
 
     public void ReportWorkspace(string? root)
     {
-        if (string.IsNullOrEmpty(root) || root == _reportedRoot)
+        if (string.IsNullOrEmpty(root))
         {
             return;
         }
-        _reportedRoot = root;
         var folder = Path.GetFileName(root) is { Length: > 0 } name ? name : root;
-        _ = Send(["pane", "report-metadata", _paneId, "--source", Source, "--agent", Agent, "--display-agent", $"{Agent} · {folder}", "--seq", NextSeq()]);
-        if (ResumeCommand is null)
+        lock (_queueLock)
         {
-            return;
+            if (root == _reportedRoot)
+            {
+                return;
+            }
+            _reportedRoot = root;
+            _ = EnqueueLocked(["pane", "report-metadata", _paneId, "--source", Source, "--agent", Agent, "--display-agent", $"{Agent} · {folder}", "--seq", NextSeq()]);
+            if (ResumeCommand is null)
+            {
+                return;
+            }
+            _reportedSession = null;
+            _ = EnqueueLocked(["pane", "report-agent-session", "--source", Source, "--agent", Agent, "--seq", NextSeq(), _paneId, "--", ResumeCommand, Arguments.Workspace, root]);
         }
-        _reportedSession = null;
-        _ = Send(["pane", "report-agent-session", "--source", Source, "--agent", Agent, "--seq", NextSeq(), _paneId, "--", ResumeCommand, Arguments.Workspace, root]);
     }
 
     public Task Release()
     {
-        _reportedSession = null;
-        if (_reportedRoot is not null)
-        {
-            _reportedRoot = null;
-            _ = Send(["pane", "report-metadata", _paneId, "--source", Source, "--agent", Agent, "--clear-display-agent", "--seq", NextSeq()]);
-        }
-        return Send(["pane", "release-agent", _paneId, "--source", Source, "--agent", Agent, "--seq", NextSeq()]);
-    }
-
-    private Task Send(IReadOnlyList<string> args)
-    {
         lock (_queueLock)
         {
-            _queue = _queue.ContinueWith(_ => _run(args), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default).Unwrap();
-            return _queue;
+            _reportedSession = null;
+            if (_reportedRoot is not null)
+            {
+                _reportedRoot = null;
+                _ = EnqueueLocked(["pane", "report-metadata", _paneId, "--source", Source, "--agent", Agent, "--clear-display-agent", "--seq", NextSeq()]);
+            }
+            return EnqueueLocked(["pane", "release-agent", _paneId, "--source", Source, "--agent", Agent, "--seq", NextSeq()]);
         }
+    }
+
+    private Task EnqueueLocked(IReadOnlyList<string> args)
+    {
+        _queue = _queue.ContinueWith(_ => _run(args), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default).Unwrap();
+        return _queue;
     }
 
     public void ReportSession(string id)
     {
-        if (id == _reportedSession)
+        bool showPathNotice = false;
+        lock (_queueLock)
         {
-            return;
-        }
-        if (ResumeCommand is null)
-        {
-            if (!_pathNoticeShown)
+            if (id == _reportedSession)
             {
-                _pathNoticeShown = true;
-                _inner.ShowInfo("herdr can reopen this session after a herdr restart only when solv is on your PATH.");
+                return;
             }
-            return;
+            if (ResumeCommand is null)
+            {
+                if (!_pathNoticeShown)
+                {
+                    _pathNoticeShown = true;
+                    showPathNotice = true;
+                }
+            }
+            else
+            {
+                _reportedSession = id;
+                _ = EnqueueLocked(["pane", "report-agent-session", "--source", Source, "--agent", Agent, "--seq", NextSeq(), "--agent-session-id", id, _paneId, "--", ResumeCommand, Arguments.Resume, id]);
+            }
         }
-        _reportedSession = id;
-        _ = Send(["pane", "report-agent-session", "--source", Source, "--agent", Agent, "--seq", NextSeq(), "--agent-session-id", id, _paneId, "--", ResumeCommand, Arguments.Resume, id]);
+        if (showPathNotice)
+        {
+            _inner.ShowInfo("herdr can reopen this session after a herdr restart only when solv is on your PATH.");
+        }
     }
 
     public static string? CommandOnPath(string? processPath, string? pathVariable, string? pathExt, bool windows)
@@ -131,14 +160,20 @@ public sealed class HerdrUi : IUserInterface
         var comparison = windows ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         string self = Resolve(processPath);
         string[] extensions = windows ? (pathExt ?? ".EXE").Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) : [""];
-        foreach (var folder in pathVariable.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        char separator = windows ? ';' : ':';
+        foreach (var rawFolder in pathVariable.Split(separator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
+            string folder = rawFolder.Trim('"');
+            if (string.IsNullOrWhiteSpace(folder))
+            {
+                continue;
+            }
             foreach (var extension in extensions)
             {
                 string candidate;
                 try
                 {
-                    candidate = Path.Combine(folder.Trim('"'), name + extension);
+                    candidate = Path.Combine(folder, name + extension);
                 }
                 catch (ArgumentException)
                 {
@@ -158,7 +193,7 @@ public sealed class HerdrUi : IUserInterface
         try
         {
             var full = Path.GetFullPath(path);
-            return new FileInfo(full).ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? full;
+            return ToolContext.RealPath(full) ?? new FileInfo(full).ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? full;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
         {
@@ -168,13 +203,16 @@ public sealed class HerdrUi : IUserInterface
 
     private void Report(string state, string? message = null)
     {
-        var args = new List<string> { "pane", "report-agent", "--source", Source, "--agent", Agent, "--state", state, "--seq", NextSeq() };
-        if (message is not null)
+        lock (_queueLock)
         {
-            args.AddRange(["--message", message]);
+            var args = new List<string> { "pane", "report-agent", "--source", Source, "--agent", Agent, "--state", state, "--seq", NextSeq() };
+            if (message is not null)
+            {
+                args.AddRange(["--message", message]);
+            }
+            args.Add(_paneId);
+            _ = EnqueueLocked(args);
         }
-        args.Add(_paneId);
-        _ = Send(args);
     }
 
     private string NextSeq()
@@ -182,34 +220,61 @@ public sealed class HerdrUi : IUserInterface
         return Interlocked.Increment(ref _seq).ToString();
     }
 
-    private static async Task RunAsync(string exe, IReadOnlyList<string> args)
-    {
-        try
-        {
-            var info = new ProcessStartInfo(exe)
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            };
-            foreach (var arg in args)
-            {
-                info.ArgumentList.Add(arg);
-            }
+    private static readonly TimeSpan ProcessTimeout = TimeSpan.FromSeconds(5);
 
-            using var process = Process.Start(info);
-            if (process is null)
-            {
-                return;
-            }
-            _ = process.StandardOutput.ReadToEndAsync();
-            _ = process.StandardError.ReadToEndAsync();
-            await process.WaitForExitAsync();
-        }
-        catch
+    private static Task RunAsync(string exe, IReadOnlyList<string> args)
+    {
+        return Task.Run(async () =>
         {
-        }
+            try
+            {
+                var info = new ProcessStartInfo(exe)
+                {
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true
+                };
+                foreach (var arg in args)
+                {
+                    info.ArgumentList.Add(arg);
+                }
+
+                using var process = Process.Start(info);
+                if (process is null)
+                {
+                    return;
+                }
+                using var timeout = new CancellationTokenSource(ProcessTimeout);
+                var stdout = process.StandardOutput.ReadToEndAsync(timeout.Token);
+                var stderr = process.StandardError.ReadToEndAsync(timeout.Token);
+                try
+                {
+                    await process.WaitForExitAsync(timeout.Token);
+                    await Task.WhenAll(stdout, stderr);
+                }
+                catch (OperationCanceledException)
+                {
+                    try
+                    {
+                        process.Kill(entireProcessTree: true);
+                    }
+                    catch
+                    {
+                    }
+                    try
+                    {
+                        await Task.WhenAll(stdout, stderr);
+                    }
+                    catch
+                    {
+                    }
+                }
+            }
+            catch
+            {
+            }
+        });
     }
 
     public CancellationToken GetTurnToken()
@@ -221,7 +286,10 @@ public sealed class HerdrUi : IUserInterface
     {
         Report("idle");
         var input = await _inner.ReadInputAsync(mode, ct, target);
-        Report("working");
+        if (input is not null)
+        {
+            Report("working");
+        }
         return input;
     }
 
@@ -372,7 +440,7 @@ public sealed class HerdrUi : IUserInterface
         _inner.ShowToolResult(name, result, view);
     }
 
-    public void ShowStats(Timings timings, int contextSize)
+    public void ShowStats(Timings? timings, int contextSize)
     {
         _inner.ShowStats(timings, contextSize);
     }

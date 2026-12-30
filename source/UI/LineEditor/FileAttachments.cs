@@ -10,8 +10,12 @@ public sealed class FileAttachments
     public const int MaxBytes = 256 * 1024;
     public const int PreviewLines = 12;
 
-    private static readonly Regex PathToken = new("\"([^\"]+)\"|'([^']+)'|(\\S+)");
+    private static readonly Regex PathToken = new("\"([^\"]+)\"|'((?:''|[^'])+)'|((?:\\\\ |\\S)+)");
     private static readonly Regex FenceLine = new(@"^(`{3,}|~{3,})\s*[^\s`]*\s*$");
+    private static readonly HashSet<string> DocumentExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".docx", ".xlsx", ".odt", ".ods", ".odp", ".pdf"
+    };
 
     private readonly Dictionary<string, (string Name, string Block)> _files = [];
 
@@ -21,16 +25,25 @@ public sealed class FileAttachments
 
     public (string? Token, string? Error) Add(string path)
     {
-        if (IsBlocked?.Invoke(path) == true)
-        {
-            return (null, $"{Path.GetFileName(path)} is blocked by .solv/.ignore and was not attached");
-        }
-        var (text, error) = Read(path);
+        var (text, error) = ReadIfAllowed(path);
         if (text is null)
         {
             return (null, error);
         }
+        return (Register(path, text), null);
+    }
 
+    public (string? Text, string? Error) ReadIfAllowed(string path)
+    {
+        if (IsBlocked?.Invoke(path) == true)
+        {
+            return (null, $"{Path.GetFileName(path)} is blocked by .solv/.ignore and was not attached");
+        }
+        return Read(path);
+    }
+
+    public string Register(string path, string text)
+    {
         var name = Path.GetFileName(path);
         var lines = text.Split('\n').Length;
         var token = $"[{name} · {lines} {(lines == 1 ? "line" : "lines")}]";
@@ -40,7 +53,21 @@ public sealed class FileAttachments
             token = $"[{name} · {lines} {(lines == 1 ? "line" : "lines")} #{n}]";
         }
         _files[token] = (name, block);
-        return (token, null);
+        return token;
+    }
+
+    public void Prune(IEnumerable<string> activeTexts)
+    {
+        if (_files.Count == 0)
+        {
+            return;
+        }
+        var texts = activeTexts.Where(t => !string.IsNullOrEmpty(t)).ToList();
+        var unused = _files.Keys.Where(key => !texts.Any(t => t.Contains(key, StringComparison.Ordinal))).ToList();
+        foreach (var key in unused)
+        {
+            _files.Remove(key);
+        }
     }
 
     public string Expand(string text)
@@ -58,6 +85,16 @@ public sealed class FileAttachments
 
     public static (string? Text, string? Error) Read(string path)
     {
+        try
+        {
+            if (!DocumentExtensions.Contains(Path.GetExtension(path)) && File.Exists(path) && new FileInfo(path).Length > MaxBytes * 4L)
+            {
+                return (null, $"{Path.GetFileName(path)} is larger than {MaxBytes / 1024} KB");
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+        }
         var (text, error) = DocumentReaders.Read(path);
         if (text is not null && Encoding.UTF8.GetByteCount(text) > MaxBytes)
         {
@@ -92,12 +129,24 @@ public sealed class FileAttachments
         var paths = new List<string>();
         foreach (Match m in PathToken.Matches(text))
         {
-            var path = m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Success ? m.Groups[2].Value : m.Groups[3].Value;
+            string path;
+            if (m.Groups[1].Success)
+            {
+                path = m.Groups[1].Value;
+            }
+            else if (m.Groups[2].Success)
+            {
+                path = m.Groups[2].Value.Replace("''", "'");
+            }
+            else
+            {
+                path = m.Groups[3].Value.Replace("\\ ", " ");
+            }
             if (path.StartsWith("file://", StringComparison.OrdinalIgnoreCase) && Uri.TryCreate(path, UriKind.Absolute, out var uri))
             {
                 path = uri.LocalPath;
             }
-            if (!Path.IsPathRooted(path) || !File.Exists(path) || ClipboardImage.IsImagePath(path))
+            if (!Path.IsPathFullyQualified(path) || !File.Exists(path) || ClipboardImage.IsImagePath(path))
             {
                 return null;
             }

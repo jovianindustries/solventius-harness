@@ -225,7 +225,7 @@ public sealed class FakeUi : IUserInterface
     public List<int> ContextSizes { get; } = [];
     public List<Timings?> StatsTimings { get; } = [];
 
-    public void ShowStats(Timings timings, int contextSize)
+    public void ShowStats(Timings? timings, int contextSize)
     {
         ContextSizes.Add(contextSize);
         StatsTimings.Add(timings);

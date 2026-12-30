@@ -5,6 +5,7 @@ namespace SolventiusHarness.Backend;
 public class Vllm : IInferenceBackend
 {
     public BackendType Type { get; } = BackendType.Vllm;
+    public string? ModelListError { get; private set; }
 
     public async Task<int?> GetCtxSizeAsync(HttpClient httpClient, string id, CancellationToken ct)
     {
@@ -19,11 +20,17 @@ public class Vllm : IInferenceBackend
 
     public Task<List<AppModelInfo>> GetAppModelInfoListAsync(HttpClient httpClient, CancellationToken ct)
     {
-        return BackendHttp.GetAppModelInfoListAsync(httpClient, ct);
+        ModelListError = null;
+        return BackendHttp.GetAppModelInfoListAsync(httpClient, ct, error => ModelListError = error);
     }
 
     public Task<ChatResult> SendChatAsync(HttpClient httpClient, ChatRequest request, ModelThinking? thinking, CancellationToken ct, IChatStream? stream = null)
     {
-        return OpenAiChat.SendLocalAsync(httpClient, request, thinking, ct, stream);
+        var outgoing = request with
+        {
+            ReasoningEffort = thinking?.Enabled == false ? "none" : string.IsNullOrEmpty(thinking?.Level) ? null : thinking.Level,
+            ChatTemplateKwargs = thinking?.Enabled is { } enabled ? new ChatTemplateKwargs { EnableThinking = enabled } : null,
+        };
+        return OpenAiChat.SendAsync(httpClient, OpenAiChat.LocalPath, outgoing, ct, null, stream);
     }
 }

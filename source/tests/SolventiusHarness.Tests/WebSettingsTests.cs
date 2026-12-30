@@ -363,4 +363,27 @@ public sealed class WebModuleRestartTests
         Assert.False(module.CanRestart);
         Assert.Contains("--web-only", module.Restart());
     }
+
+    [Fact]
+    public void Full_mode_is_excluded_from_default_session_mode_and_short_unknown_key_is_unknown()
+    {
+        var settings = new HarnessSettings();
+        var ctx = new WebSettingsContext(settings, [("Auto", "Auto"), ("Full", "Full")], []);
+        var field = WebSettings.Fields.Single(f => f.Key == "default_session_mode");
+
+        Assert.DoesNotContain("Full", WebSettings.Options(field, ctx).Select(o => o.Value));
+        var errors = WebSettings.Apply(ctx, JsonDocument.Parse("""{"default_session_mode":"Full","k":1}""").RootElement.Clone());
+        Assert.Equal("pick one from the list", errors["default_session_mode"]);
+        Assert.Equal("unknown setting", errors["k"]);
+    }
+
+    [Fact]
+    public void EditUserModel_rejects_empty_host_and_duplicate_on_add_with_index()
+    {
+        var settings = new HarnessSettings();
+        settings.UserSettings.UserModels.Add(new ModelConfig { Id = "dup", Endpoint = "http://x/" });
+
+        Assert.Contains("http://", WebSettings.EditUserModel(settings, JsonDocument.Parse("""{"action":"add","model":{"id":"a","endpoint":"http:///"}}""").RootElement.Clone()));
+        Assert.Contains("already", WebSettings.EditUserModel(settings, JsonDocument.Parse("""{"action":"add","index":0,"model":{"id":"dup","endpoint":"http://x/"}}""").RootElement.Clone()));
+    }
 }

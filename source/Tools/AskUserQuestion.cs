@@ -82,12 +82,14 @@ public class AskUserQuestion : ITool
             return "error: no user is present; decide yourself and say what you assumed";
         }
 
-        var answer = await ui.AskChoiceAsync(question, options, multiSelect, ct);
-        if (string.IsNullOrWhiteSpace(answer) || IsSkip(answer, options))
+        var safeQuestion = TerminalText.Visible(question);
+        var safeOptions = options.Select(o => (TerminalText.Visible(o.Label), TerminalText.Visible(o.Description))).ToList();
+        var answer = await ui.AskChoiceAsync(safeQuestion, safeOptions, multiSelect, ct);
+        if (string.IsNullOrWhiteSpace(answer) || IsSkip(answer, safeOptions))
         {
             return "cancelled: user did not answer";
         }
-        return Result(answer.Trim(), options.Select(o => o.Label).ToList(), multiSelect);
+        return Result(answer.Trim(), safeOptions.Select(o => o.Item1).ToList(), multiSelect);
     }
 
     private static bool IsSkip(string answer, IReadOnlyList<(string Label, string Description)> options)

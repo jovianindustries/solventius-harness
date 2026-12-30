@@ -28,6 +28,11 @@ public static class SessionRegistry
         }
     }
 
+    public static bool IsSafeId([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] string? id)
+    {
+        return !string.IsNullOrEmpty(id) && id.Length <= 64 && id.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
+    }
+
     public static string FilePath(string folder, string id)
     {
         return Path.Combine(folder, id + ".json");
@@ -68,6 +73,10 @@ public static class SessionRegistry
 
     public static void Delete(string folder, string id)
     {
+        if (!IsSafeId(id))
+        {
+            return;
+        }
         try
         {
             File.Delete(FilePath(folder, id));
@@ -130,22 +139,27 @@ public static class SessionRegistry
 
         using (process)
         {
-            try
+            return MatchesProcess(session, process);
+        }
+    }
+
+    public static bool? MatchesProcess(WebSession session, Process process)
+    {
+        try
+        {
+            if (process.HasExited)
             {
-                if (process.HasExited)
-                {
-                    return false;
-                }
-                if (session.BootTicks is { } expected && BootTicks(session.Pid) is { } actual)
-                {
-                    return expected == actual;
-                }
-                return (process.StartTime.ToUniversalTime() - session.Started).Duration() <= StartTolerance;
+                return false;
             }
-            catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+            if (session.BootTicks is { } expected && BootTicks(session.Pid) is { } actual)
             {
-                return null;
+                return expected == actual;
             }
+            return (process.StartTime.ToUniversalTime() - session.Started).Duration() <= StartTolerance;
+        }
+        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+        {
+            return null;
         }
     }
 
@@ -175,7 +189,7 @@ public static class SessionRegistry
             var started = root.GetProperty("started").GetString();
             var workspace = root.GetProperty("workspace").GetString();
             var url = root.GetProperty("url").GetString();
-            if (id is null || started is null || workspace is null || url is null
+            if (!IsSafeId(id) || started is null || workspace is null || url is null
                 || !DateTime.TryParse(started, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var startedAt))
             {
                 return null;

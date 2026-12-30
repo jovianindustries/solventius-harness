@@ -407,16 +407,41 @@ public static class FooterView
             }
             else
             {
-                int w = TextWidth.Of(rune);
+                string rendered;
+                int w;
+                if (rune.Value == '\t')
+                {
+                    rendered = new string(' ', TextWidth.TabWidth);
+                    w = TextWidth.TabWidth;
+                }
+                else if (Rune.IsControl(rune))
+                {
+                    rendered = Core.TerminalText.Visible(rune.ToString());
+                    w = TextWidth.Of(rendered);
+                }
+                else
+                {
+                    rendered = rune.ToString();
+                    w = TextWidth.Of(rune);
+                }
                 if (rowWidth + w > available && current.Count > 0)
                 {
                     int space = current.FindLastIndex(c => c.Text == " ");
                     if (rune.Value != ' ' && space >= 0 && space < current.Count - 1)
                     {
                         var word = current.GetRange(space + 1, current.Count - space - 1);
-                        current.RemoveRange(space + 1, word.Count);
-                        lines.Add(word);
-                        rowWidth = word.Sum(c => c.Width);
+                        int wordWidth = word.Sum(c => c.Width);
+                        if (wordWidth + w <= available)
+                        {
+                            current.RemoveRange(space + 1, word.Count);
+                            lines.Add(word);
+                            rowWidth = wordWidth;
+                        }
+                        else
+                        {
+                            lines.Add([]);
+                            rowWidth = 0;
+                        }
                     }
                     else
                     {
@@ -424,7 +449,7 @@ public static class FooterView
                         rowWidth = 0;
                     }
                 }
-                lines[^1].Add((index, rune.Value == '\t' ? new string(' ', TextWidth.TabWidth) : rune.ToString(), w));
+                lines[^1].Add((index, rendered, w));
                 rowWidth += w;
             }
             index += rune.Utf16SequenceLength;

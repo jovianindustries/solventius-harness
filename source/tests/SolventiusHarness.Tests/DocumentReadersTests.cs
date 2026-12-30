@@ -369,4 +369,59 @@ public sealed class DocumentReadersTests : IDisposable
         Assert.Null(error);
         Assert.True(text!.Length < 100, $"row has {text.Length} chars");
     }
+
+    [Fact]
+    public void Xlsx_with_nan_date_bad_numFmtId_duplicate_rels_and_relative_target_reads_cleanly()
+    {
+        var path = WriteZip("edge.xlsx",
+            ("xl/workbook.xml", $"<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets><sheet name=\"S1\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>"),
+            ("xl/_rels/workbook.xml.rels", "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Target=\"./worksheets\\sheet1.xml\"/><Relationship Id=\"rId1\" Target=\"worksheets/dup.xml\"/></Relationships>"),
+            ("xl/styles.xml", "<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><numFmts><numFmt numFmtId=\"bad\" formatCode=\"yyyy-mm-dd\"/></numFmts><cellXfs><xf numFmtId=\"14\"/><xf numFmtId=\"nope\"/></cellXfs></styleSheet>"),
+            ("xl/worksheets/sheet1.xml", "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData><row r=\"1\"><c r=\"b1\" t=\"inlineStr\"><is><t>second</t></is></c><c r=\"a1\" s=\"0\"><v>NaN</v></c></row></sheetData></worksheet>"));
+
+        var (text, error) = DocumentReaders.Read(path);
+
+        Assert.Null(error);
+        Assert.Contains("NaN\tsecond", text);
+    }
+
+    [Fact]
+    public void Xlsx_shared_string_amplification_is_capped()
+    {
+        string big = new('a', 50_000);
+        var rows = new System.Text.StringBuilder();
+        for (int i = 1; i <= 250; i++)
+        {
+            rows.Append($"<row r=\"{i}\"><c r=\"A{i}\" t=\"s\"><v>0</v></c></row>");
+        }
+        var path = WriteZip("big.xlsx",
+            ("xl/workbook.xml", "<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets><sheet name=\"S1\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>"),
+            ("xl/_rels/workbook.xml.rels", "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Target=\"worksheets/sheet1.xml\"/></Relationships>"),
+            ("xl/sharedStrings.xml", $"<sst xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><si><t>{big}</t></si></sst>"),
+            ("xl/worksheets/sheet1.xml", $"<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>{rows}</sheetData></worksheet>"));
+
+        var (text, error) = DocumentReaders.Read(path);
+
+        Assert.Null(error);
+        Assert.Contains("[workbook is too large;", text);
+        Assert.True(text!.Length <= XlsxReader.MaxWorkbookChars + 500);
+    }
+
+    [Fact]
+    public void Ods_large_empty_column_repeat_does_not_overflow()
+    {
+        var path = WriteZip("overflow.ods",
+            ("content.xml",
+                "<office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\">" +
+                "<office:body><office:spreadsheet><table:table table:name=\"S\"><table:table-row>" +
+                "<table:table-cell table:number-columns-repeated=\"2000000000\"/>" +
+                "<table:table-cell table:number-columns-repeated=\"2000000000\"/>" +
+                "<table:table-cell><text:p>ok</text:p></table:table-cell>" +
+                "</table:table-row></table:table></office:spreadsheet></office:body></office:document-content>"));
+
+        var (text, error) = DocumentReaders.Read(path);
+
+        Assert.Null(error);
+        Assert.Contains("ok", text);
+    }
 }

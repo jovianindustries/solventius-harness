@@ -7,7 +7,7 @@ using SolventiusHarness.UI;
 
 namespace SolventiusHarness.Core;
 
-public record CompactOutcome(bool Changed, bool Summarized, string? Error = null, Exception? Exception = null, bool InTurn = false);
+public record CompactOutcome(bool Changed, bool Summarized, string? Error = null, Exception? Exception = null, bool InTurn = false, bool Skipped = false);
 
 public enum CompactReason { Auto, Command, ServerFull }
 
@@ -19,7 +19,7 @@ public class ContextHandler
     private const string EarlierStepsNote = "[harness] The messages below are earlier steps of the current task.";
     public Action? HistoryRewritten { get; init; }
     public Func<int>? TurnStart { get; set; }
-    private const string SummaryPrompt = "Summarize the conversation above so you can continue the work without it. Write plain text in short sections: Goal, Decisions, Files changed and their state, Open tasks, User preferences, Mistakes not to repeat. Do not call tools.";
+    private const string SummaryPrompt = "Summarize the conversation above so you can continue the work without it. Write plain text in short sections (omit empty ones): Goal, Decisions, Files changed and their state, Open tasks, User preferences, Mistakes not to repeat. Keep the summary shorter than the messages above. Do not call tools.";
     private const int PromptReserve = 500;
     private static readonly ModelThinking SummaryThinking = new() { Enabled = false };
 
@@ -212,7 +212,10 @@ public class ContextHandler
             return null;
         }
 
-        _ui.ShowInfo($"Context {Percent(expected, _settings.AppState.ActiveModelConfig?.ContextSize ?? 0)} full - compacting...");
+        string reason = CompactAt() > 0 && trigger < (int)(Budget() * 0.95)
+            ? $"Context reached {Number(expected)} / {Number(trigger)} tokens (compact_at) - compacting..."
+            : $"Context {Percent(expected, _settings.AppState.ActiveModelConfig?.ContextSize ?? 0)} full - compacting...";
+        _ui.ShowInfo(reason);
         return await CompactAsync(usedContext, null, CompactReason.Auto, ct);
     }
 
@@ -228,6 +231,7 @@ public class ContextHandler
         int trigger = Trigger();
         int before = EstimateTokens(messages);
         int used = usedContext > 0 ? usedContext + EstimateNewTokens() : before + EstimateToolTokens();
+        var original = messages.ToList();
         DropOldReasoning();
         StubOldToolResults();
         int afterStubs = EstimateTokens(messages);
@@ -254,7 +258,7 @@ public class ContextHandler
         {
             return StubOutcome(before, afterStubs, used, "stubs", clock);
         }
-        return await SummarizeAsync(focus, cutIndex, inTurn, before, afterStubs < before, used, clock, ct);
+        return await SummarizeAsync(original, focus, reason, cutIndex, inTurn, before, afterStubs < before, used, clock, ct);
     }
 
     private (int Index, bool InTurn) FindCut()
@@ -278,7 +282,7 @@ public class ContextHandler
         return new CompactOutcome(Changed: changed, Summarized: false);
     }
 
-    private async Task<CompactOutcome> SummarizeAsync(string? focus, int cutIndex, bool inTurn, int before, bool stubbed, int used, Stopwatch clock, CancellationToken ct)
+    private async Task<CompactOutcome> SummarizeAsync(List<Message> original, string? focus, CompactReason reason, int cutIndex, bool inTurn, int before, bool stubbed, int used, Stopwatch clock, CancellationToken ct)
     {
         var messages = _chatRequest.Messages!;
         int budget = Budget();
@@ -296,7 +300,9 @@ public class ContextHandler
         int systemTokens = system == null ? 0 : EstimateTokens([system]);
         int capacity = budget > 0 ? Math.Max(1, budget - 2 * summaryMax - PromptReserve - toolTokens - systemTokens) : int.MaxValue;
         int first = inTurn ? task : 1;
-        var (chunks, dropped) = SplitAtTurns(messages.GetRange(first, cutIndex - first), capacity, startRole);
+        var rawSlice = original.GetRange(first, cutIndex - first);
+        var slice = EstimateTokens(rawSlice, countImages: false) <= capacity ? rawSlice : messages.GetRange(first, cutIndex - first);
+        var (chunks, dropped) = SplitAtTurns(slice, capacity, startRole);
 
         _ui.ShowBusy("Compacting");
         string summary = "";
@@ -370,9 +376,21 @@ public class ContextHandler
             messages.RemoveRange(1, cutIndex - 1);
             messages[1] = messages[1] with { Content = $"{content}\n\n{SummaryEnd}\n\n{messages[1].Content}" };
         }
+        int after = EstimateTokens(messages);
+        if (reason == CompactReason.Command && string.IsNullOrWhiteSpace(focus) && dropped == 0)
+        {
+            int sliceBefore = EstimateTokens(rawSlice, countReasoning: false);
+            if ((sliceBefore >= 100 || summary.Length >= 200) && after >= before)
+            {
+                messages.Clear();
+                messages.AddRange(original);
+                _ui.ShowInfo("Summary was not shorter than the earlier turns; kept the original conversation (cache preserved).");
+                return new CompactOutcome(Changed: false, Summarized: false, Skipped: true);
+            }
+        }
         HistoryRewritten?.Invoke();
         _usage.Compactions++;
-        Finish(before, EstimateTokens(messages), used, dropped > 0 ? "summary-dropped" : chunks.Count > 1 ? "summary-chunks" : "summary", dropped, clock);
+        Finish(before, after, used, dropped > 0 ? "summary-dropped" : chunks.Count > 1 ? "summary-chunks" : "summary", dropped, clock);
         return new CompactOutcome(Changed: true, Summarized: true, InTurn: inTurn);
     }
 
@@ -417,7 +435,8 @@ public class ContextHandler
             ChatTemplateKwargs = _chatRequest.ChatTemplateKwargs,
             ReasoningEffort = _chatRequest.ReasoningEffort,
             Tools = _chatRequest.Tools,
-            ToolChoice = "none",
+            ToolChoice = _inference.IsLocal ? null : "none",
+            ParallelToolCalls = _chatRequest.ParallelToolCalls,
             MaxTokens = maxTokens,
             Messages = messages
         };
@@ -470,8 +489,9 @@ public class ContextHandler
 
     private void Finish(int before, int after, int used, string pass, int dropped, Stopwatch clock)
     {
+        int afterDisplay = Math.Min(EstimateUsed(), Math.Max(0, used - (before - after)));
         _log.LogInfo($"compaction: trigger={Trigger()} pass={pass} used={used} tokens {before}->{after} dropped={dropped} {clock.ElapsedMilliseconds} ms");
-        _ui.ShowInfo($"Compacted {Thousands(used)} -> {Thousands(EstimateUsed())} tokens. The next request reads the whole prompt again (no cache).");
+        _ui.ShowInfo($"Compacted {Thousands(used)} -> {Thousands(afterDisplay)} tokens. The next request reads the whole prompt again (no cache).");
     }
 
     private static string Thousands(int tokens)
@@ -501,7 +521,7 @@ public class ContextHandler
         return EstimateTokens(messages.Skip(lastReply + 1));
     }
 
-    private static int EstimateTokens(IEnumerable<Message> messages, bool countImages = true)
+    private static int EstimateTokens(IEnumerable<Message> messages, bool countImages = true, bool countReasoning = true)
     {
         var list = messages as IReadOnlyList<Message> ?? messages.ToList();
         int lastUser = -1;
@@ -518,7 +538,7 @@ public class ContextHandler
         {
             var message = list[i];
             chars += message.Content?.Length ?? 0;
-            if (i > lastUser)
+            if (countReasoning && i > lastUser)
             {
                 chars += message.ReasoningContent?.Length ?? 0;
             }

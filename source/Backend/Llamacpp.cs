@@ -5,6 +5,7 @@ namespace SolventiusHarness.Backend;
 public class Llamacpp : IInferenceBackend
 {
     public BackendType Type { get; } = BackendType.Llamacpp;
+    public string? ModelListError { get; private set; }
 
     public async Task<int?> GetCtxSizeAsync(HttpClient httpClient, string id, CancellationToken ct)
     {
@@ -19,7 +20,8 @@ public class Llamacpp : IInferenceBackend
 
     public Task<List<AppModelInfo>> GetAppModelInfoListAsync(HttpClient httpClient, CancellationToken ct)
     {
-        return BackendHttp.GetAppModelInfoListAsync(httpClient, ct);
+        ModelListError = null;
+        return BackendHttp.GetAppModelInfoListAsync(httpClient, ct, error => ModelListError = error);
     }
 
     public Task<ChatResult> SendChatAsync(HttpClient httpClient, ChatRequest request, ModelThinking? thinking, CancellationToken ct, IChatStream? stream = null)

@@ -8,6 +8,7 @@ namespace SolventiusHarness.Core;
 public sealed class ModelSender(ChatRequest chat, ModelSession models, HarnessSettings settings, SessionUsage usage, TurnHistory turn, TurnMeter meter, Compaction compaction, Func<ContextHandler?> context, IUserInterface ui, Reporter report)
 {
     private readonly HashSet<string> _parallelRejected = [];
+    private string? _warnedVisionModel;
 
     public async Task<ChatResponse?> SendAsync(CancellationToken ct, bool retried = false)
     {
@@ -17,7 +18,16 @@ public sealed class ModelSender(ChatRequest chat, ModelSession models, HarnessSe
         var outgoing = chat;
         if (appState.ActiveModelConfig?.Vision == false && outgoing.Messages!.Any(m => m.Images?.Count > 0))
         {
+            if (_warnedVisionModel != outgoing.Model)
+            {
+                _warnedVisionModel = outgoing.Model;
+                ui.ShowInfo($"Earlier images were replaced by text notes because vision is off for {outgoing.Model} (no prompt cache for this request).");
+            }
             outgoing = outgoing with { Messages = outgoing.Messages!.Select(m => ContextHandler.WithoutImages(m)).ToList() };
+        }
+        else if (appState.ActiveModelConfig?.Vision != false)
+        {
+            _warnedVisionModel = null;
         }
         if (UseParallelToolCalls(outgoing))
         {
@@ -105,7 +115,7 @@ public sealed class ModelSender(ChatRequest chat, ModelSession models, HarnessSe
         return settings.AppState.ActiveModelConfig?.Stream ?? settings.UserSettings.Stream;
     }
 
-    private bool UseParallelToolCalls(ChatRequest request)
+    public bool UseParallelToolCalls(ChatRequest request)
     {
         return request.Tools is { Count: > 0 }
             && request.ToolChoice != "none"

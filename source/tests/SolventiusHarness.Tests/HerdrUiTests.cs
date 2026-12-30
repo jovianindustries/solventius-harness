@@ -410,4 +410,43 @@ public class HerdrUiTests
 
         Assert.Same(inner, HerdrUi.WrapIfInHerdr(inner, new SessionData()));
     }
+
+    [Fact]
+    public async Task Reading_eof_does_not_report_working()
+    {
+        var ui = Create(new FakeUi());
+
+        var input = await ui.ReadInputAsync(SessionMode.Edit, TestContext.Current.CancellationToken);
+
+        Assert.Null(input);
+        Assert.Equal(["idle"], _calls.Select(c => Value(c, "--state")));
+    }
+
+    [Fact]
+    public void Release_on_ended_session_swallows_faulted_runner()
+    {
+        var session = new SessionData();
+        var ui = new HerdrUi(new FakeUi(), "w1:p2", _ => Task.FromException(new InvalidOperationException("boom")));
+        ui.Watch(session);
+
+        session.End();
+    }
+
+    [Fact]
+    public void CommandOnPath_ignores_quoted_empty_entries_and_uses_target_separator()
+    {
+        var dir = Directory.CreateTempSubdirectory("harness-tests-sep-").FullName;
+        try
+        {
+            var exe = Path.Combine(dir, "solv.exe");
+            File.WriteAllText(exe, "");
+
+            Assert.Equal("solv", HerdrUi.CommandOnPath(exe, $"\"\";;{dir}", ".EXE", windows: true));
+            Assert.Null(HerdrUi.CommandOnPath(exe, "\"\"", ".EXE", windows: true));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
 }

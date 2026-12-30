@@ -123,13 +123,14 @@ function pickValue(c) {
   filter.placeholder = c.free ? "Folder path" : "Filter";
   const picks = el("div", "picks");
   wrap.append(filter, picks);
-  let token = 0;
+  let token = 0, cached = null;
   const choose = value => confirmThen(c, () => run(c.command, value));
   const refresh = async () => {
     const mine = ++token;
     const typed = filter.value;
-    let items = await completions(c, c.free ? typed : "");
+    let items = !c.free && cached ? cached : await completions(c, c.free ? typed : "");
     if (mine !== token) return;
+    if (!c.free && !cached) cached = items;
     if (!c.free && typed) {
       const t = typed.toLowerCase();
       items = items.filter(i => (i.value + " " + (i.hint || "")).toLowerCase().includes(t));
