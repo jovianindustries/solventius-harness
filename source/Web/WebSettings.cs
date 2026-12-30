@@ -27,7 +27,7 @@ public static class WebSettings
     public static readonly IReadOnlyList<string> FileOnly =
     [
         "key_command", "web_bind", "web_port", "shell_judge_model", "request_timeout", "batch_tool_calls", "stream", "cleanup_period_days", "save_sessions", "context_use_note", "defer_tools_above",
-        "notify_after_seconds", "compact_at", "image_model", "backends: type, compact_at, defer_tools_above", "user_models: max_tokens, parallel_tool_calls, stream, compact_at, defer_tools_above"
+        "notify_after_seconds", "compact_at", "image_model", "backends: type, compact_at, defer_tools_above, concurrent_models", "user_models: max_tokens, parallel_tool_calls, stream, compact_at, defer_tools_above"
     ];
 
     private static readonly UserSettings Defaults = new();
@@ -68,11 +68,16 @@ public static class WebSettings
     {
         return field.Key switch
         {
-            "default_session_mode" => context.Modes,
+            "default_session_mode" => [.. context.Modes.Where(m => !m.Value.Equals(nameof(SessionMode.Full), StringComparison.OrdinalIgnoreCase))],
             "classifier_model" => [("", "The session model"), (Classifier.Off, "Off: every such command asks"), .. context.ModelIds.Select(id => (id, id))],
             "active_search_provider" => [("", "The first in the list"), .. (context.Settings.UserSettings.SearchProviders ?? []).Where(p => !string.IsNullOrEmpty(p.Id)).Select(p => (p.Id!, $"{p.Id} ({p.Endpoint})"))],
             _ => []
         };
+    }
+
+    private static bool IsFileOnly(string name)
+    {
+        return FileOnly.Any(k => k.Split(':')[0].Equals(name, StringComparison.Ordinal));
     }
 
     public static Dictionary<string, string> Apply(WebSettingsContext context, JsonElement values)
@@ -89,7 +94,7 @@ public static class WebSettings
             var field = Fields.FirstOrDefault(f => f.Key == property.Name);
             if (field is null)
             {
-                errors[property.Name] = FileOnly.Any(k => k.StartsWith(property.Name, StringComparison.Ordinal)) ? "only in settings.json" : "unknown setting";
+                errors[property.Name] = IsFileOnly(property.Name) ? "only in settings.json" : "unknown setting";
                 continue;
             }
             if (field.Command != null)
@@ -97,12 +102,13 @@ public static class WebSettings
                 errors[property.Name] = $"changes at once with /{field.Command}";
                 continue;
             }
-            if (Parse(field, property.Value, context) is { Error: { } error })
+            var (parsed, error) = Parse(field, property.Value, context);
+            if (error != null)
             {
                 errors[property.Name] = error;
                 continue;
             }
-            changes.Add((field, Parse(field, property.Value, context).Value));
+            changes.Add((field, parsed));
         }
         if (errors.Count == 0)
         {
@@ -172,7 +178,7 @@ public static class WebSettings
             return "Give the model's name (id), as the server knows it.";
         }
         string endpointText = model.TryGetProperty("endpoint", out var endpointElement) && endpointElement.ValueKind == JsonValueKind.String ? endpointElement.GetString()!.Trim() : "";
-        if (!Uri.TryCreate(endpointText, UriKind.Absolute, out var endpoint) || endpoint.Scheme is not ("http" or "https"))
+        if (!Uri.TryCreate(endpointText, UriKind.Absolute, out var endpoint) || endpoint.Scheme is not ("http" or "https") || endpoint.Host.Length == 0)
         {
             return "The server address must start with http:// or https://, for example http://localhost:8080/";
         }
@@ -187,7 +193,8 @@ public static class WebSettings
             contextSize = size;
         }
         bool? vision = model.TryGetProperty("vision", out var visionElement) && visionElement.ValueKind is JsonValueKind.True or JsonValueKind.False ? visionElement.GetBoolean() : null;
-        if (models.Where((m, n) => n != index).Any(m => m.Id == id && string.Equals(m.Endpoint, normalized, StringComparison.OrdinalIgnoreCase)))
+        int skipIndex = action == "edit" ? index : -1;
+        if (models.Where((m, n) => n != skipIndex).Any(m => m.Id == id && string.Equals(m.Endpoint, normalized, StringComparison.OrdinalIgnoreCase)))
         {
             return "This model is already in the list for that server.";
         }

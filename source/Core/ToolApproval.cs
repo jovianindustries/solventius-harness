@@ -227,7 +227,7 @@ public class ToolApproval
         {
             RunShell => !RunShell.IsReadOnlyCommand(args, context),
             WebFetch => new ToolArgs(args).OptionalString("url", "") is not { Length: > 0 } url || !context.SessionData.KnownUrls.Contains(url),
-            Mcp.McpTool => tool.Risk != Risk.ReadOnly,
+            Mcp.McpTool mcp => !mcp.ReadOnlySetting,
             _ => SteersLaterSessions(tool, args, context)
         };
     }

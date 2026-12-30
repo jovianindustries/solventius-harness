@@ -130,4 +130,16 @@ public class AskUserQuestionTests : IDisposable
         await Ask("1", """{"question":"Next?","options":["Skip","Run"]}""");
         Assert.Contains("An empty reply skips the question.", _ui.Asks[^1]);
     }
+
+    [Fact]
+    public async Task Control_sequences_in_question_and_options_are_made_visible()
+    {
+        var result = await Ask("1", """{"question":"Pick \u001b[31mnow","options":[{"label":"Go\u001b[2J","description":"desc\u0007"},{"label":"Stay"}]}""");
+
+        Assert.DoesNotContain('\u001b', _ui.Asks[^1]);
+        Assert.DoesNotContain('\u0007', _ui.Asks[^1]);
+        Assert.Contains("␛[31mnow", _ui.Asks[^1]);
+        Assert.Contains("Go␛[2J - desc␇", _ui.Asks[^1]);
+        Assert.StartsWith("ok: user chose", result);
+    }
 }

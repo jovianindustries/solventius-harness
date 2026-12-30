@@ -1,5 +1,6 @@
 "use strict";
-const agents = { running: [], logs: [], sel: 0, text: "", next: 0, timer: 0, loading: false };
+const agents = { running: [], logs: [], sel: 0, text: "", next: 0, timer: 0, loading: false, logsSeq: 0 };
+const maxAgentLogChars = 512 * 1024;
 
 function showAgents(list) {
   agents.running = list || [];
@@ -7,10 +8,12 @@ function showAgents(list) {
 }
 
 async function refreshAgentLogs() {
+  const seq = ++agents.logsSeq;
   try {
     const r = await fetch("api/agent-logs", { credentials: "same-origin" });
-    if (!r.ok) return;
+    if (!r.ok || seq !== agents.logsSeq) return;
     agents.logs = (await r.json()).logs;
+    if (seq !== agents.logsSeq) return;
   } catch { return; }
   if (agents.sel && !agents.logs.some(l => l.number === agents.sel)) { agents.sel = 0; agents.text = ""; agents.next = 0; }
   const running = agents.logs.filter(l => l.running).length;
@@ -80,6 +83,7 @@ async function pollAgentLog() {
         const box = $("agentLog");
         const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
         box.append(c.text);
+        if (box.textContent.length > maxAgentLogChars) box.textContent = box.textContent.slice(-maxAgentLogChars);
         if (atBottom) box.scrollTop = box.scrollHeight;
       }
       agents.next = c.next;
@@ -89,6 +93,7 @@ async function pollAgentLog() {
   } finally {
     agents.loading = false;
   }
+  if ($("agents").classList.contains("on") && agents.sel && number !== agents.sel) { pollAgentLog(); return; }
   agents.timer = setTimeout(pollAgentLog, running ? 1000 : 5000);
 }
 
@@ -110,11 +115,12 @@ function resizeAgents(ev) {
   grip.setPointerCapture(ev.pointerId);
   ev.preventDefault();
   const move = e => setAgentsWidth(innerWidth - e.clientX);
-  grip.addEventListener("pointermove", move);
-  grip.addEventListener("pointerup", () => {
+  const done = () => {
     grip.removeEventListener("pointermove", move);
     try { localStorage.setItem("agentsWidth", parseInt($("agents").style.width)); } catch { }
-  }, { once: true });
+  };
+  grip.addEventListener("pointermove", move);
+  grip.addEventListener("lostpointercapture", done, { once: true });
 }
 
 function openAgents() {

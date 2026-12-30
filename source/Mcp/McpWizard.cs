@@ -118,7 +118,8 @@ public sealed class McpWizard(McpManager mcp, IUserInterface ui)
         }
 
         ui.ShowInfo($"Testing {McpManager.TargetOf(config)}…");
-        var (ok, message, tools) = await mcp.TestAsync(name, WithSecret(config, secretName, secretValue), ct);
+        Dictionary<string, string>? secretOverrides = secretName != null && secretValue != null ? new() { [secretName] = secretValue } : null;
+        var (ok, message, tools) = await mcp.TestAsync(name, config, ct, secretOverrides);
         if (ok)
         {
             ui.ShowInfo(message);
@@ -225,7 +226,11 @@ public sealed class McpWizard(McpManager mcp, IUserInterface ui)
                 typed = answer.Trim().Length == 0 || answer.Trim().Equals("n", StringComparison.OrdinalIgnoreCase) || answer.Trim().Equals("no", StringComparison.OrdinalIgnoreCase) ? "" : answer;
                 if (typed.Length == 0)
                 {
-                    typed = await ui.AskAsync("Type another name.", ct);
+                    typed = await ui.AskAsync("Type another name (empty stops).", ct);
+                    if (string.IsNullOrWhiteSpace(typed))
+                    {
+                        return null;
+                    }
                 }
                 continue;
             }
@@ -273,20 +278,6 @@ public sealed class McpWizard(McpManager mcp, IUserInterface ui)
             return null;
         }
         return chosen;
-    }
-
-    private static McpServerConfig WithSecret(McpServerConfig config, string? name, string? value)
-    {
-        if (name is null || value is null)
-        {
-            return config;
-        }
-        string pattern = $"${{{name}}}";
-        return config with
-        {
-            Headers = config.Headers?.ToDictionary(h => h.Key, h => h.Value.Replace(pattern, value)),
-            Env = config.Env?.ToDictionary(e => e.Key, e => e.Value.Replace(pattern, value))
-        };
     }
 
     public static int Choice(string? answer, IReadOnlyList<(string Label, string Description)> options)

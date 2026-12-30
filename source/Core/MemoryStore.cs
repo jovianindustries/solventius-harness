@@ -279,6 +279,10 @@ public static partial class MemoryStore
     private static void WriteAtomic(string path, string text)
     {
         var temp = path + ".tmp";
+        if (Tools.ToolContext.IsLink(temp) || Tools.ToolContext.IsLink(path))
+        {
+            throw new IOException("refusing to write through a symbolic link");
+        }
         File.WriteAllText(temp, text, new UTF8Encoding(false));
         File.Move(temp, path, true);
     }

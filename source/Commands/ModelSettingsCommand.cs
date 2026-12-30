@@ -57,6 +57,7 @@ public static class ModelSettingsCommand
             return (false, $"{id} is on no connected server. Add endpoint=<url> to add it as a model of its own.");
         }
 
+        bool existed = entry is not null;
         if (entry is null)
         {
             entry = new ModelConfig { Id = id };
@@ -65,6 +66,13 @@ public static class ModelSettingsCommand
         foreach (var (field, value) in values)
         {
             Apply(entry, field, value);
+        }
+        if (IsEmpty(entry))
+        {
+            userModels.Remove(entry);
+            return existed
+                ? (true, $"Removed the user_models settings of {id}. Applies from your next message.")
+                : (false, $"{id}: no user_models settings.");
         }
         return (true, $"Saved for {id}: {Describe(entry)}. Applies from your next message.");
     }
@@ -87,6 +95,15 @@ public static class ModelSettingsCommand
         if (fields.Find(f => !Fields.Contains(f)) is { } unknown)
         {
             return (false, $"Unknown field '{unknown}'. Fields: {string.Join(", ", Fields)}");
+        }
+
+        if (fields.Count > 0 && fields.Contains(Endpoint) && !onServer(id))
+        {
+            bool otherRemains = Fields.Any(f => !fields.Contains(f) && ValueOf(entry, f) is not null);
+            if (otherRemains)
+            {
+                return (false, $"{id} is on no connected server, so endpoint cannot be unset while other settings remain. Use /model unset {id} to remove it.");
+            }
         }
 
         foreach (var field in fields)

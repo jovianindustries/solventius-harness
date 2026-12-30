@@ -1,47 +1,117 @@
 using System.Diagnostics;
 
+using SolventiusHarness.Core;
+
 namespace SolventiusHarness.UI
 {
-    public sealed class Spinner
+    public sealed class Spinner : IDisposable
     {
         public static readonly string[] Frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
+        private readonly Lock _lock = new();
         private CancellationTokenSource? _stop;
         private Task? _task;
         private bool _drawn;
+        private bool _disposed;
 
         public void Start(string label)
         {
-            Stop();
-            _stop = new CancellationTokenSource();
-            var token = _stop.Token;
-            _task = Task.Run(() => Animate(label, token));
+            string safeLabel = TerminalText.Visible(label).Replace('\r', ' ').Replace('\n', ' ').Trim();
+            CancellationTokenSource? oldStop;
+            Task? oldTask;
+            CancellationToken token;
+            lock (_lock)
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+                oldStop = _stop;
+                oldTask = _task;
+                _stop = null;
+                _task = null;
+            }
+
+            StopCore(oldStop, oldTask);
+
+            lock (_lock)
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+                _stop = new CancellationTokenSource();
+                token = _stop.Token;
+                _task = Task.Run(() => Animate(safeLabel, token));
+            }
         }
 
         public void Stop()
         {
-            if (_stop == null)
+            CancellationTokenSource? oldStop;
+            Task? oldTask;
+            lock (_lock)
+            {
+                oldStop = _stop;
+                oldTask = _task;
+                _stop = null;
+                _task = null;
+            }
+
+            StopCore(oldStop, oldTask);
+        }
+
+        public void Dispose()
+        {
+            CancellationTokenSource? oldStop;
+            Task? oldTask;
+            lock (_lock)
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+                _disposed = true;
+                oldStop = _stop;
+                oldTask = _task;
+                _stop = null;
+                _task = null;
+            }
+
+            StopCore(oldStop, oldTask);
+        }
+
+        private void StopCore(CancellationTokenSource? stop, Task? task)
+        {
+            if (stop is null)
             {
                 return;
             }
 
-            _stop.Cancel();
             try
             {
-                _task?.Wait();
+                stop.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            try
+            {
+                task?.Wait();
             }
             catch (AggregateException)
             {
             }
 
-            if (_drawn)
+            lock (_lock)
             {
-                Console.Write("\r\e[2K");
-                _drawn = false;
+                if (_drawn)
+                {
+                    Console.Write("\r\e[2K");
+                    _drawn = false;
+                }
             }
-            _stop.Dispose();
-            _stop = null;
-            _task = null;
+            stop.Dispose();
         }
 
         private async Task Animate(string label, CancellationToken token)
@@ -55,15 +125,49 @@ namespace SolventiusHarness.UI
                 for (var frame = 0; !token.IsCancellationRequested; frame++)
                 {
                     var seconds = (int)clock.Elapsed.TotalSeconds;
-                    var time = seconds > 0 ? $" {seconds} s" : "";
-                    Console.Write($"\r\e[2K{color}{Frames[frame % Frames.Length]} {label}…\e[0m{grey}{time} · Ctrl+C to stop\e[0m");
-                    _drawn = true;
+                    var suffix = $"{(seconds > 0 ? $" {seconds} s" : "")} · Ctrl+C to stop";
+                    var shownLabel = FitLabel(label, suffix.Length + 3);
+                    lock (_lock)
+                    {
+                        if (token.IsCancellationRequested)
+                        {
+                            break;
+                        }
+                        Console.Write($"\r\e[2K{color}{Frames[frame % Frames.Length]} {shownLabel}…\e[0m{grey}{suffix}\e[0m");
+                        _drawn = true;
+                    }
                     await Task.Delay(100, token);
                 }
             }
             catch (OperationCanceledException)
             {
             }
+        }
+
+        private static string FitLabel(string label, int reserved)
+        {
+            int width = 80;
+            try
+            {
+                if (Console.WindowWidth > 0)
+                {
+                    width = Console.WindowWidth;
+                }
+            }
+            catch (IOException)
+            {
+            }
+            int max = Math.Max(width - 1 - reserved, 8);
+            if (label.Length <= max)
+            {
+                return label;
+            }
+            int cut = max - 1;
+            if (cut > 0 && char.IsHighSurrogate(label[cut - 1]))
+            {
+                cut--;
+            }
+            return cut > 0 ? label[..cut] + "…" : "…";
         }
     }
 }

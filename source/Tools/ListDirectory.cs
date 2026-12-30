@@ -58,9 +58,19 @@ public class ListDirectory : ITool
             return $"error: folder is missing at {relPath}";
         }
 
+        string[] rawEntries;
+        try
+        {
+            rawEntries = Directory.GetFileSystemEntries(path);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return $"error: {e.Message}";
+        }
+
         WorkspaceIgnores? ignores = context.Ignores;
         string Rel(string e) => Path.GetRelativePath(context.SessionData.WorkspaceRoot!, e).Replace('\\', '/');
-        var entries = Directory.GetFileSystemEntries(path)
+        var entries = rawEntries
             .Where(e => ignores == null || !ignores.Blocked.Matches(Rel(e), Directory.Exists(e)))
             .Order(StringComparer.OrdinalIgnoreCase)
             .ToList();

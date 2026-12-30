@@ -27,7 +27,8 @@ public sealed class OdfReader : IDocumentReader
         var lines = new List<string>();
         if (body?.Element(Office + "text") is { } text)
         {
-            AddBlocks(text, lines);
+            long chars = 0;
+            AddBlocks(text, lines, ref chars);
         }
         else if (body?.Element(Office + "spreadsheet") is { } spreadsheet)
         {
@@ -44,26 +45,45 @@ public sealed class OdfReader : IDocumentReader
         return (string.Join("\n", lines), null);
     }
 
-    private static void AddBlocks(XElement parent, List<string> lines)
+    private static bool AddBlocks(XElement parent, List<string> lines, ref long chars)
     {
         foreach (var element in parent.Elements())
         {
             if (element.Name == Text + "p" || element.Name == Text + "h")
             {
-                lines.Add(ParagraphText(element));
+                if (!AppendLine(lines, ParagraphText(element), ref chars))
+                {
+                    return false;
+                }
             }
             else if (element.Name == Table + "table")
             {
                 foreach (var row in element.Descendants(Table + "table-row"))
                 {
-                    lines.Add(string.Join(" | ", row.Elements(Table + "table-cell").Select(CellText)));
+                    if (!AppendLine(lines, string.Join(" | ", row.Elements(Table + "table-cell").Select(CellText)), ref chars))
+                    {
+                        return false;
+                    }
                 }
             }
-            else
+            else if (!AddBlocks(element, lines, ref chars))
             {
-                AddBlocks(element, lines);
+                return false;
             }
         }
+        return true;
+    }
+
+    private static bool AppendLine(List<string> lines, string line, ref long chars)
+    {
+        if (chars + line.Length > MaxSheetChars)
+        {
+            lines.Add("[document is too large; remaining content omitted]");
+            return false;
+        }
+        lines.Add(line);
+        chars += line.Length;
+        return true;
     }
 
     private static void AddSheetRows(XElement sheet, List<string> lines)
@@ -80,7 +100,7 @@ public sealed class OdfReader : IDocumentReader
                 int repeat = Repeat(cell, "number-columns-repeated");
                 if (text.Length == 0)
                 {
-                    empty += repeat;
+                    empty = Math.Min(MaxRepeat, empty + repeat);
                     continue;
                 }
                 cells.AddRange(Enumerable.Repeat("", Math.Min(Math.Min(empty, MaxRepeat), XlsxReader.MaxColumns - cells.Count)));
@@ -117,7 +137,7 @@ public sealed class OdfReader : IDocumentReader
     }
 
     private static int Repeat(XElement element, string attribute) =>
-        int.TryParse((string?)element.Attribute(Table + attribute), out int n) && n > 1 ? n : 1;
+        int.TryParse((string?)element.Attribute(Table + attribute), out int n) && n > 1 ? Math.Min(n, MaxRepeat) : 1;
 
     private static string CellText(XElement cell)
     {

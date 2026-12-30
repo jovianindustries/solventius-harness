@@ -1,5 +1,7 @@
 using System.Text;
 
+using SolventiusHarness.Tools;
+
 namespace SolventiusHarness.Logger;
 
 public sealed class AgentLog : IDisposable
@@ -24,22 +26,38 @@ public sealed class AgentLog : IDisposable
 
     public static AgentLog? Open(string folder, string sessionId, int number, string description, DateTime now)
     {
-        string name = $"{now:yyyyMMdd-HHmmss}-{sessionId[..Math.Min(8, sessionId.Length)]}-agent-{number}{Extension}";
-        string path = System.IO.Path.Combine(folder, name);
+        string safeId = Logger.SafeSessionId(sessionId);
+        string stem = $"{now:yyyyMMdd-HHmmss}-{safeId}-agent-{number}";
         try
         {
             Directory.CreateDirectory(folder);
-            var options = new FileStreamOptions { Mode = FileMode.Create, Access = FileAccess.Write, Share = FileShare.ReadWrite | FileShare.Delete };
+            var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.ReadWrite | FileShare.Delete };
             if (!OperatingSystem.IsWindows())
             {
                 options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
             }
-            var writer = new StreamWriter(path, new UTF8Encoding(false), options) { AutoFlush = true, NewLine = "\n" };
-            var log = new AgentLog(path, writer);
-            log.Write($"sub-agent #{number}", description);
-            return log;
+            for (int attempt = 1; attempt <= 100; attempt++)
+            {
+                string name = attempt == 1 ? $"{stem}{Extension}" : $"{stem}-{attempt}{Extension}";
+                string path = System.IO.Path.Combine(folder, name);
+                if (ToolContext.IsLink(path))
+                {
+                    continue;
+                }
+                try
+                {
+                    var writer = new StreamWriter(path, new UTF8Encoding(false), options) { AutoFlush = true, NewLine = "\n" };
+                    var log = new AgentLog(path, writer);
+                    log.Write($"sub-agent #{number}", description);
+                    return log;
+                }
+                catch (IOException) when (File.Exists(path) || ToolContext.IsLink(path))
+                {
+                }
+            }
+            return null;
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
         {
             return null;
         }
@@ -55,8 +73,21 @@ public sealed class AgentLog : IDisposable
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or ObjectDisposedException)
             {
-                _writer = null;
+                DisposeWriter(ref _writer);
             }
+        }
+    }
+
+    private static void DisposeWriter(ref StreamWriter? writer)
+    {
+        var old = writer;
+        writer = null;
+        try
+        {
+            old?.Dispose();
+        }
+        catch
+        {
         }
     }
 
@@ -91,8 +122,22 @@ public sealed class AgentLog : IDisposable
         {
             foreach (string file in Directory.GetFiles(folder, "*" + Extension).Where(f => File.GetLastWriteTimeUtc(f) < cutoff))
             {
-                Delete(file);
+                RemoveIfClosed(file);
             }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    private static void RemoveIfClosed(string file)
+    {
+        try
+        {
+            using (new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+            }
+            File.Delete(file);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {

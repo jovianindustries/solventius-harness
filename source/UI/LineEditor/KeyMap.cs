@@ -67,7 +67,7 @@ public static class KeyMap
         bool alt = key.Modifiers.HasFlag(ConsoleModifiers.Alt);
         bool shift = key.Modifiers.HasFlag(ConsoleModifiers.Shift);
 
-        if (ctrl && alt && key.KeyChar >= ' ' && key.KeyChar != '\x7f')
+        if (ctrl && alt && !char.IsControl(key.KeyChar))
         {
             return EditorAction.Insert;
         }
@@ -141,7 +141,7 @@ public static class KeyMap
             };
         }
 
-        return key.KeyChar >= ' ' && key.KeyChar != '\x7f' ? EditorAction.Insert : EditorAction.None;
+        return !char.IsControl(key.KeyChar) ? EditorAction.Insert : EditorAction.None;
     }
 
     private static char? ControlLetter(ConsoleKeyInfo key)

@@ -33,8 +33,18 @@ public class Gemini(string? apiKey) : IInferenceBackend
     private const string NamePrefix = "models/";
     private static readonly string[] ThinkingLevels = ["minimal", "low", "medium", "high"];
 
+    private readonly HashSet<string> _thinkingOffRejected = [];
+
     public BackendType Type { get; } = BackendType.Gemini;
     public string? ModelListError { get; private set; }
+
+    private bool IsThinkingOffRejected(string model)
+    {
+        lock (_thinkingOffRejected)
+        {
+            return _thinkingOffRejected.Contains(model);
+        }
+    }
 
     public async Task<int?> GetCtxSizeAsync(HttpClient httpClient, string id, CancellationToken ct)
     {
@@ -58,12 +68,31 @@ public class Gemini(string? apiKey) : IInferenceBackend
             .ToList() ?? [];
     }
 
-    public Task<ChatResult> SendChatAsync(HttpClient httpClient, ChatRequest request, ModelThinking? thinking, CancellationToken ct, IChatStream? stream = null)
+    public async Task<ChatResult> SendChatAsync(HttpClient httpClient, ChatRequest request, ModelThinking? thinking, CancellationToken ct, IChatStream? stream = null)
     {
-        request.ChatTemplateKwargs = null;
-        request.ParallelToolCalls = null;
-        request.ReasoningEffort = thinking?.Enabled == false ? "none" : thinking?.Level;
-        return OpenAiChat.SendAsync(httpClient, ChatPath, request, ct, message =>
+        bool tryOff = thinking?.Enabled == false && (request.Model is null || !IsThinkingOffRejected(request.Model));
+        string? effort = tryOff ? "none" : thinking?.Enabled == false ? null : thinking?.Level;
+        var result = await SendOnceAsync(httpClient, request, effort, ct, stream);
+        if (tryOff && result.Status == 400 && !result.ContextExceeded && result.Error != null &&
+            (result.Error.Contains("reasoning_effort", StringComparison.OrdinalIgnoreCase) || result.Error.Contains("thinking", StringComparison.OrdinalIgnoreCase)))
+        {
+            if (request.Model != null)
+            {
+                lock (_thinkingOffRejected)
+                {
+                    _thinkingOffRejected.Add(request.Model);
+                }
+            }
+            result = await SendOnceAsync(httpClient, request, null, ct, stream);
+            return result with { Notice = $"{request.Model} can't turn thinking off; using its default. Use /thinking low to make it think less." };
+        }
+        return result;
+    }
+
+    private Task<ChatResult> SendOnceAsync(HttpClient httpClient, ChatRequest request, string? effort, CancellationToken ct, IChatStream? stream)
+    {
+        var outgoing = request with { ChatTemplateKwargs = null, ParallelToolCalls = null, ReasoningEffort = effort };
+        return OpenAiChat.SendAsync(httpClient, ChatPath, outgoing, ct, message =>
         {
             if (!string.IsNullOrEmpty(apiKey))
             {

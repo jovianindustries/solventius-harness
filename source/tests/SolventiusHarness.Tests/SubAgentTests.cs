@@ -292,19 +292,32 @@ public class SubAgentTests : IDisposable
     }
 
     [Fact]
-    public async Task Sub_agents_command_changes_the_tools_and_prompt_from_the_next_message()
+    public async Task Sub_agents_command_keeps_tools_and_prompt_stable_mid_session_and_carries_notes()
     {
-        _server.Reply("one");
-        _server.Reply("two");
-        _server.Reply("three");
+        _server.Reply("one")
+            .CallTool("spawn_agent", new { description = "find it", prompt = "Find X." }).Reply("two")
+            .Reply("three");
 
         await Run(new FakeUi("first", "/sub-agents off", "second", "/sub-agents on", "third"));
 
-        Assert.Contains("spawn_agent", ToolNames(_server.MainRequests[0]));
-        Assert.DoesNotContain("spawn_agent", ToolNames(_server.MainRequests[1]));
-        Assert.DoesNotContain("Sub-agents:", Content(_server.MessagesOf(1)[0]));
-        Assert.Contains("spawn_agent", ToolNames(_server.MainRequests[2]));
-        Assert.Contains("Sub-agents:", Content(_server.MessagesOf(2)[0]));
+        Assert.Equal(Content(_server.MessagesOf(0)[0]), Content(_server.MessagesOf(1)[0]));
+        Assert.Equal(Content(_server.MessagesOf(0)[0]), Content(_server.MessagesOf(3)[0]));
+        Assert.Equal(ToolNames(_server.MainRequests[0]), ToolNames(_server.MainRequests[1]));
+        Assert.Equal(ToolNames(_server.MainRequests[0]), ToolNames(_server.MainRequests[3]));
+        Assert.Contains("[harness] Sub-agents are now off", Content(_server.MessagesOf(1)[^1]));
+        Assert.Contains("sub-agents off", LastToolResult(_server, 2));
+        Assert.Contains("[harness] Sub-agents are now on", Content(_server.MessagesOf(3)[^1]));
+    }
+
+    [Fact]
+    public async Task Sub_agents_off_before_the_first_message_omits_tool_and_prompt_section()
+    {
+        _server.Reply("one");
+
+        await Run(new FakeUi("/sub-agents off", "first"));
+
+        Assert.DoesNotContain("spawn_agent", ToolNames(_server.MainRequests[0]));
+        Assert.DoesNotContain("Sub-agents:", Content(_server.MessagesOf(0)[0]));
     }
 
     [Fact]
@@ -807,11 +820,10 @@ public class SubAgentTests : IDisposable
     }
 
     [Fact]
-    public async Task Shell_checks_use_the_session_model_while_the_classifier_model_runs_a_sub_agent()
+    public async Task Shell_checks_skip_the_local_session_model_while_the_classifier_model_runs_a_sub_agent()
     {
         var (settings, catalog) = await LocalBackends();
-        _other.Reply("warm").Sub(s => s.CallTool("run_shell", new { command = CreateMarkerCommand }).Reply("made it"));
-        _server.NoTools(s => s.Reply("ALLOW: fits"));
+        _other.Reply("warm").Sub(s => s.CallTool("run_shell", new { command = CreateMarkerCommand }).Reply("could not"));
         _server.CallTool("spawn_agent", new { description = "mark", prompt = "Make a marker.", simple = true }).Reply("done");
         MainReplies();
         var ui = new FakeUi("make a marker file") { ConfirmAnswer = false };
@@ -819,9 +831,52 @@ public class SubAgentTests : IDisposable
         await Run(ui, SessionMode.Auto, settings, catalog);
 
         Assert.Single(ui.Confirms);
-        Assert.True(File.Exists(_ws.PathOf("marker.txt")));
-        Assert.Contains(_server.MainRequests, r => (string?)r["model"] == "main" && r["tools"] == null);
-        Assert.DoesNotContain(ui.Warnings, w => w.Contains("classifier model failed"));
+        Assert.False(File.Exists(_ws.PathOf("marker.txt")));
+        Assert.DoesNotContain(_server.MainRequests, r => r["tools"] == null);
+        Assert.Equal(ToolApproval.NotPreApproved, ToolResults(_other.SubRequests[1])[^1]);
+    }
+
+    [Fact]
+    public async Task Pre_approved_sub_agent_is_refused_when_local_classifier_fails()
+    {
+        var (settings, catalog) = await LocalBackends();
+        _other.Reply("warm").Fail(500, "down").Fail(500, "down");
+        _server.Sub(s => s.CallTool("run_shell", new { command = CreateMarkerCommand }).Reply("could not"));
+        _server.CallTool("spawn_agent", new { description = "mark", prompt = "Make a marker." }).Reply("done");
+        MainReplies();
+        var ui = new FakeUi("make a marker file") { ConfirmAnswer = true };
+
+        await Run(ui, SessionMode.Auto, settings, catalog);
+
+        Assert.False(File.Exists(_ws.PathOf("marker.txt")));
+        Assert.Equal(ToolApproval.NotPreApproved, ToolResults(_server.SubRequests[1])[^1]);
+    }
+
+    [Fact]
+    public async Task Concurrent_models_backend_skips_the_same_machine_prompt_for_sub_agents()
+    {
+        _server.ModelsJson = """{"object":"list","data":[{"id":"main","object":"model","owned_by":"llama-swap","context_length":65536},{"id":"helper","object":"model","owned_by":"llama-swap","context_length":65536}]}""";
+        var settings = new HarnessSettings
+        {
+            UserSettings = new UserSettings
+            {
+                Backends = [new Backends { Id = "box", Endpoint = _server.Endpoint, ConcurrentModels = true }],
+                SystemPrompt = "You are a test.",
+                RequestTimeout = 30
+            },
+            AppState = new AppState { ActiveModel = "main" }
+        };
+        var catalog = new ModelCatalog(settings);
+        Assert.Empty(await catalog.LoadAsync(TestContext.Current.CancellationToken));
+        _server.Sub(s => s.Reply("found on helper"));
+        _server.CallTool("spawn_agent", new { description = "find it", prompt = "Find X.", model = "helper" }).Reply("done");
+        MainReplies();
+        var ui = new FakeUi("use helper");
+
+        await Run(ui, settings: settings, catalog: catalog);
+
+        Assert.Empty(ui.ChoiceAsks);
+        Assert.Contains(_server.SubRequests, r => (string?)r["model"] == "helper");
     }
 
     [Fact]
@@ -943,14 +998,14 @@ public class SubAgentTests : IDisposable
     public async Task Sub_agent_shell_check_sends_the_users_request_not_the_prompt_the_model_wrote()
     {
         var (settings, catalog) = await LocalBackends();
-        _other.Reply("warm").Sub(s => s.CallTool("run_shell", new { command = CreateMarkerCommand }).Reply("made it"));
-        _server.NoTools(s => s.Reply("ALLOW: fits"));
-        _server.CallTool("spawn_agent", new { description = "mark", prompt = "PROMPT-FROM-THE-MODEL", simple = true }).Reply("done");
+        _other.NoTools(s => s.Reply("warm").Reply("ALLOW: fits"));
+        _server.Sub(s => s.CallTool("run_shell", new { command = CreateMarkerCommand }).Reply("made it"));
+        _server.CallTool("spawn_agent", new { description = "mark", prompt = "PROMPT-FROM-THE-MODEL" }).Reply("done");
         MainReplies();
 
         await Run(new FakeUi("make a marker file") { ConfirmAnswer = false }, SessionMode.Auto, settings, catalog);
 
-        string check = Assert.Single(ClassifierChecks(_server));
+        string check = Assert.Single(ClassifierChecks(_other));
         Assert.Contains("make a marker file", check);
         Assert.DoesNotContain("PROMPT-FROM-THE-MODEL", check);
     }

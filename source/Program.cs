@@ -59,7 +59,7 @@ public static class Program
         SettingsFile.Saved += sessionData.ConfigGuard.Accept;
         sessionData.History = new SessionStore(Path.Combine(sessionData.AppFolder, sessionData.ConfigFolder, SessionStore.FolderName));
         using var budget = headless is null ? null : new HeadlessBudget(headless.Timeout, headless.WallTimeout);
-        IUserInterface ui = budget is not null ? new HeadlessUi(headless!.Quiet ? null : new ConsoleUi(), budget)
+        IUserInterface ui = budget is not null ? new HeadlessUi(headless!.Quiet ? null : new ConsoleUi(handleCancelKey: false), budget)
             : Console.IsOutputRedirected ? new ConsoleUi() : new SpectreUi();
         if (budget is not null)
         {
@@ -161,6 +161,7 @@ public static class Program
             {
                 ui.ShowError("Stopped before the run started.");
                 Environment.ExitCode = HeadlessRun.ExitError;
+                sessionData.End();
                 return;
             }
         }
@@ -240,6 +241,7 @@ public static class Program
         if (args.Contains(Arguments.Help))
         {
             ui.ShowInfo(commandHandler.ExecuteArguments(args, out _));
+            sessionData.End();
             return;
         }
         ui = NotifyUi.WrapIfEnabled(ui, inHerdr || headless is not null ? 0 : settings.UserSettings.NotifyAfterSeconds);
@@ -283,6 +285,7 @@ public static class Program
             {
                 startupWarnings.ForEach(w => ui.ShowWarning(w.Message));
             }
+            sessionData.End();
             return;
         }
         if (!Console.IsOutputRedirected && headless is null)
@@ -336,6 +339,10 @@ public static class Program
             var id = sessionData.SessionId;
             bool saved = id != null && File.Exists(sessionData.History.PathOf(id));
             Environment.ExitCode = Restart.Run(restartArgs, saved ? id : null, sessionData.WorkspaceRoot);
+        }
+        else
+        {
+            commandHandler.AfterExit?.Invoke();
         }
     }
 }

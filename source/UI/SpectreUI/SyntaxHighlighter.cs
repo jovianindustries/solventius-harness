@@ -73,7 +73,7 @@ namespace SolventiusHarness.UI
                 @"(?<![\w""'])#[^\n]*",
                 @"""(?:\\.|[^""\\\n])*""|'[^'\n]*'",
                 Words("true false null yes no on off"),
-                @"^[ \t-]*[\w.-]+(?=\s*[:=])|^\s*\[[^\]\n]+\]"),
+                @"^[ \t]*(?:-[ \t]+)?[\w.-]+(?=\s*[:=])|^\s*\[[^\]\n]+\]"),
             [Family.Xml] = Lexer(
                 @"<!--[\s\S]*?(?:-->|$)",
                 @"""[^""\n]*""|'[^'\n]*'",
@@ -127,7 +127,7 @@ namespace SolventiusHarness.UI
 
         public static IReadOnlyList<string> HighlightLines(string code, string? language)
         {
-            code = code.Replace("\r\n", "\n");
+            code = Core.TerminalText.Visible(code.Replace("\r\n", "\n"));
             var family = FamilyFor(language);
             if (family == Family.Diff)
             {

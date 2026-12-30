@@ -171,13 +171,13 @@ public sealed class TranscriptUi : IUserInterface
         _inner.ShowToolResult(name, result, view);
     }
 
-    public void ShowStats(Timings timings, int contextSize)
+    public void ShowStats(Timings? timings, int contextSize)
     {
         if (timings is not null)
         {
             _log.LogTranscript("tokens", $"prompt {timings.PromptN ?? 0}, cached {timings.CacheN ?? 0}, output {timings.PredictedN ?? 0}, context size {contextSize}");
         }
-        _inner.ShowStats(timings!, contextSize);
+        _inner.ShowStats(timings, contextSize);
     }
 
     public void ShowTurnMetrics(TurnMetrics metrics)

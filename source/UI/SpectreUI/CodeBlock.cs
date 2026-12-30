@@ -12,7 +12,7 @@ namespace SolventiusHarness.UI
 
         public CodeBlock(string code, string? language)
         {
-            var name = language?.Trim() ?? "";
+            var name = Core.TerminalText.Visible(language?.Trim() ?? "");
             _header = name.Length > 0 ? $"[{UiTheme.CodePanelHeader}]{Markup.Escape(name)}[/]" : "";
             _lines = SyntaxHighlighter.HighlightLines(code.Replace("\r\n", "\n").TrimEnd('\n'), name);
         }

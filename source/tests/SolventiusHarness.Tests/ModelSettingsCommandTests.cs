@@ -278,4 +278,32 @@ public class ModelSettingsCommandTests
         Assert.DoesNotContain("unset m", ids);
         Assert.Equal(["unset other max_tokens"], fields);
     }
+
+    [Fact]
+    public void Unset_endpoint_refused_when_off_server_entry_still_has_other_settings()
+    {
+        var models = new List<ModelConfig> { new() { Id = "ext", Endpoint = "http://localhost:8080/v1", ContextSize = 8192 } };
+
+        var (changed, message) = ModelSettingsCommand.Unset(models, "ext", _ => false, "ext endpoint");
+
+        Assert.False(changed);
+        Assert.Contains("endpoint cannot be unset", message);
+        Assert.Equal("http://localhost:8080/v1", models[0].Endpoint);
+    }
+
+    [Fact]
+    public void Set_compact_at_zero_does_not_leave_an_empty_stub()
+    {
+        var models = new List<ModelConfig>();
+
+        var (changedNew, _) = ModelSettingsCommand.Set(models, "m", OnServer, "compact_at=0");
+        Assert.False(changedNew);
+        Assert.Empty(models);
+
+        models.Add(new ModelConfig { Id = "m", CompactAt = 16000 });
+        var (changedExisting, message) = ModelSettingsCommand.Set(models, "m", OnServer, "compact_at=0");
+        Assert.True(changedExisting);
+        Assert.Contains("Removed", message);
+        Assert.Empty(models);
+    }
 }

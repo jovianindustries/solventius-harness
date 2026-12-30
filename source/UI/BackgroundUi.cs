@@ -7,6 +7,7 @@ namespace SolventiusHarness.UI;
 public sealed class BackgroundUi : IUserInterface
 {
     public const int LiveResultLines = 40;
+    public const int LiveResultChars = 8_000;
 
     private readonly ILogger _log;
     private readonly string _label;
@@ -66,7 +67,7 @@ public sealed class BackgroundUi : IUserInterface
         _agentLog?.Write($"tool result {name}", Cut(result));
     }
 
-    public void ShowStats(Timings timings, int contextSize)
+    public void ShowStats(Timings? timings, int contextSize)
     {
     }
 
@@ -107,7 +108,15 @@ public sealed class BackgroundUi : IUserInterface
     public static string Cut(string text)
     {
         string[] lines = text.Split('\n');
-        return lines.Length <= LiveResultLines ? text : string.Join('\n', lines[..LiveResultLines]) + $"\n… ({lines.Length - LiveResultLines} more lines)";
+        bool clippedLines = lines.Length > LiveResultLines;
+        string body = clippedLines ? string.Join('\n', lines[..LiveResultLines]) : text;
+        if (body.Length > LiveResultChars)
+        {
+            int cut = char.IsHighSurrogate(body[LiveResultChars - 1]) ? LiveResultChars - 1 : LiveResultChars;
+            int moreChars = text.Length - cut;
+            return body[..cut] + $"\n… ({moreChars} more chars)";
+        }
+        return clippedLines ? body + $"\n… ({lines.Length - LiveResultLines} more lines)" : body;
     }
 
     public Task<ConfirmAnswer> ConfirmAsync(string description, Risk risk, CancellationToken ct)

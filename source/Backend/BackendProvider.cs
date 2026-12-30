@@ -62,13 +62,11 @@ public class BackendProvider
     public const string ValidTypes = "generic (or openai-compatible), llama.cpp, llama-swap, lmstudio, ninfer, ollama, vllm, gemini, anthropic, openai (api.openai.com only)";
 
     private readonly HttpClient _httpClient;
-    private readonly HarnessSettings _settings;
     private readonly Backends _backend;
 
     public BackendProvider(HttpClient httpClient, HarnessSettings settings, Backends backend)
     {
         _httpClient = httpClient;
-        _settings = settings;
         _backend = backend;
     }
 
@@ -121,7 +119,14 @@ public class BackendProvider
         backend ??= DetectByHost(apiKey);
         if (backend is not (Gemini or Anthropic or OpenAi) && !string.IsNullOrEmpty(apiKey))
         {
-            _httpClient.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", apiKey);
+            try
+            {
+                _httpClient.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", apiKey);
+            }
+            catch (FormatException)
+            {
+                Warnings.Add(Warning.ApiKeyInvalid(_backend.Id));
+            }
         }
         backend ??= await DetectAsync(ct);
         BackendData = await GetBackendDataAsync(backend, ct);
@@ -176,13 +181,17 @@ public class BackendProvider
         }
 
         process.StandardInput.Close();
-        var output = process.StandardOutput.ReadToEndAsync(ct);
-        var errors = process.StandardError.ReadToEndAsync(ct);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(KeyCommandTimeout);
+        var output = process.StandardOutput.ReadToEndAsync(timeout.Token);
+        var errors = process.StandardError.ReadToEndAsync(timeout.Token);
+        string stdout;
+        string stderr;
         try
         {
             await process.WaitForExitAsync(timeout.Token);
+            stdout = await output;
+            stderr = await errors;
         }
         catch (OperationCanceledException)
         {
@@ -190,17 +199,17 @@ public class BackendProvider
             {
                 process.Kill(entireProcessTree: true);
             }
-            catch (InvalidOperationException)
+            catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
             {
             }
             ct.ThrowIfCancellationRequested();
             return (null, $"it did not finish within {(int)KeyCommandTimeout.TotalSeconds} s");
         }
 
-        var key = (await output).Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+        var key = stdout.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
         if (process.ExitCode != 0)
         {
-            var reason = (await errors).Trim();
+            var reason = stderr.Trim();
             return (null, $"exit code {process.ExitCode}{(reason.Length > 0 ? ": " + Secrets.Hide(reason) : "")}");
         }
         return (key, null);
@@ -287,12 +296,6 @@ public class BackendProvider
         if (modelList.Count > 0)
         {
             backendData.AppModels = modelList;
-        }
-
-        var activeModel = _settings.AppState.ActiveModel;
-        if (!string.IsNullOrEmpty(activeModel) && modelList.Exists(m => m.Id == activeModel))
-        {
-            backendData.ActiveModelCtxSize = await backend.GetCtxSizeAsync(_httpClient, activeModel, ct);
         }
 
         return backendData;

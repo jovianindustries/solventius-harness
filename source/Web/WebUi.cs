@@ -30,7 +30,7 @@ public sealed class WebUi : IUserInterface
     private DateTime _lastViewerUtc = DateTime.UtcNow;
     private DateTime _waitingSinceUtc;
     private int _waiting;
-    private bool _readingInput;
+    private int _readingInput;
     private IReadOnlyList<AgentStatus> _agents = [];
     private long _choiceId;
     private long _lastProgressTicks;
@@ -98,7 +98,28 @@ public sealed class WebUi : IUserInterface
         }
     }
 
-    public bool ReadingInput => _readingInput;
+    public bool ReadingInput => Volatile.Read(ref _readingInput) > 0;
+
+    public bool CanWake => true;
+
+    public IDisposable BeginReadingInput()
+    {
+        Interlocked.Increment(ref _readingInput);
+        return new ReadingScope(this);
+    }
+
+    private sealed class ReadingScope(WebUi owner) : IDisposable
+    {
+        private int _done;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _done, 1) == 0)
+            {
+                Interlocked.Decrement(ref owner._readingInput);
+            }
+        }
+    }
 
     public DateTime? IdleSinceUtc
     {
@@ -151,16 +172,25 @@ public sealed class WebUi : IUserInterface
 
     public bool PostConfirm(long id, ConfirmAnswer answer)
     {
-        TaskCompletionSource<ConfirmAnswer>? confirm;
+        Func<ConfirmAnswer, bool>? handler;
         lock (_sync)
         {
             if (id != _confirmId)
             {
                 return false;
             }
-            if (ConfirmHandler?.Invoke(answer) == true)
+            handler = ConfirmHandler;
+        }
+        if (handler?.Invoke(answer) == true)
+        {
+            return true;
+        }
+        TaskCompletionSource<ConfirmAnswer>? confirm;
+        lock (_sync)
+        {
+            if (id != _confirmId)
             {
-                return true;
+                return false;
             }
             confirm = _confirm;
             _confirm = null;
@@ -170,14 +200,32 @@ public sealed class WebUi : IUserInterface
 
     public void PostStop()
     {
-        _turn.Cancel();
+        CancellationTokenSource turn;
+        lock (_sync)
+        {
+            turn = _turn;
+        }
+        try
+        {
+            turn.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
         StopHandler?.Invoke();
     }
 
     public CancellationToken GetTurnToken()
     {
-        _turn = new CancellationTokenSource();
-        return _turn.Token;
+        var next = new CancellationTokenSource();
+        CancellationTokenSource previous;
+        lock (_sync)
+        {
+            previous = _turn;
+            _turn = next;
+        }
+        previous.Dispose();
+        return next.Token;
     }
 
     public async Task<string?> ReadInputAsync(SessionMode mode, CancellationToken ct, string? target = null)
@@ -185,16 +233,9 @@ public sealed class WebUi : IUserInterface
         ShowWaiting(mode, target);
         string line;
         using (Wait())
+        using (BeginReadingInput())
         {
-            _readingInput = true;
-            try
-            {
-                line = await _inputs.Reader.ReadAsync(ct);
-            }
-            finally
-            {
-                _readingInput = false;
-            }
+            line = await _inputs.Reader.ReadAsync(ct);
         }
         ShowReceived(line);
         return line;
@@ -311,7 +352,7 @@ public sealed class WebUi : IUserInterface
         Publish("busy", ("label", "Thinking"));
     }
 
-    public void ShowStats(Timings timings, int contextSize)
+    public void ShowStats(Timings? timings, int contextSize)
     {
         _stats.Add(timings, contextSize);
         PublishContext();
@@ -453,9 +494,21 @@ public sealed class WebUi : IUserInterface
         }
         finally
         {
-            foreach (var message in held)
+            if (held.Count > 0)
             {
-                _inputs.Writer.TryWrite(message);
+                var arrived = new List<string>();
+                while (_inputs.Reader.TryRead(out var next))
+                {
+                    arrived.Add(next);
+                }
+                foreach (var message in held)
+                {
+                    _inputs.Writer.TryWrite(message);
+                }
+                foreach (var message in arrived)
+                {
+                    _inputs.Writer.TryWrite(message);
+                }
             }
         }
     }
@@ -551,16 +604,25 @@ public sealed class WebUi : IUserInterface
 
     public bool PostSecret(long id, string text)
     {
-        TaskCompletionSource<string?>? secret;
+        Func<string, bool>? handler;
         lock (_sync)
         {
             if (id != _secretId)
             {
                 return false;
             }
-            if (SecretHandler?.Invoke(text) == true)
+            handler = SecretHandler;
+        }
+        if (handler?.Invoke(text) == true)
+        {
+            return true;
+        }
+        TaskCompletionSource<string?>? secret;
+        lock (_sync)
+        {
+            if (id != _secretId)
             {
-                return true;
+                return false;
             }
             secret = _secret;
             _secret = null;

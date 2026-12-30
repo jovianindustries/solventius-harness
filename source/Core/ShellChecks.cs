@@ -13,6 +13,8 @@ public record ShellCheckTarget(HttpClient? Http, IInferenceBackend Inference, st
 public sealed class ShellChecks(Classifier classifier, SessionData sessionData, IUserInterface ui, ILogger log, TurnMeter meter)
 {
     public const string ClassifierOff = "no classifier model is set, and a sub-agent cannot ask the user";
+    public const string LocalNoClassifier = "no separate classifier model is set for this local model, and a sub-agent cannot ask the user";
+    public const string ClassifierBusy = "the classifier model is busy with a sub-agent, and a sub-agent cannot ask the user";
     private readonly Dictionary<string, Task<ShellVerdict>> _early = [];
 
     public void StartEarly(IReadOnlyList<ToolCall> calls, string? shellName, ToolContext? context, ShellCheckTarget target, CancellationToken ct)
@@ -21,7 +23,7 @@ public sealed class ShellChecks(Classifier classifier, SessionData sessionData, 
         if (shellName == null || context == null || !classifier.Enabled
             || sessionData.HasUntrustedInput
             || sessionData.GetCurrentSessionRiskSet?.SessionMode != SessionMode.Auto
-            || classifier.SecondModel(target.Model) == null)
+            || classifier.SecondModel(target.Model, target.Http, target.Inference) == null)
         {
             return;
         }
@@ -93,7 +95,21 @@ public sealed class ShellChecks(Classifier classifier, SessionData sessionData, 
         {
             return new ShellVerdict(false, ClassifierOff);
         }
+        if (target.Inference.IsLocal && classifier.SecondModel(target.Model, target.Http, target.Inference) == null)
+        {
+            ShowWarning();
+            string reason = classifier.Busy ? ClassifierBusy : LocalNoClassifier;
+            log.LogInfo($"classifier skipped for a sub-agent on local model {target.Model}: {command} ({reason})");
+            return new ShellVerdict(false, reason);
+        }
         ShellVerdict verdict = await classifier.CheckShellAsync(command, target.UserRequest, sessionData.WorkspaceRoot, target.Http, target.Inference, target.Model, ct);
+        if (!verdict.Allow && string.IsNullOrEmpty(verdict.Reason))
+        {
+            ShowWarning();
+            string reason = classifier.Busy ? ClassifierBusy : LocalNoClassifier;
+            log.LogInfo($"classifier refused for a sub-agent: {command} ({reason})");
+            return new ShellVerdict(false, reason);
+        }
         log.LogInfo($"classifier {(verdict.Allow ? "allowed" : "refused")} for a sub-agent: {command} ({verdict.Reason})");
         return verdict;
     }

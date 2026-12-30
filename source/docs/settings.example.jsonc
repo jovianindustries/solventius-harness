@@ -34,7 +34,11 @@
         // gemini, anthropic, openai, generic. An unknown value gives a warning, then detection runs.
         // openai = api.openai.com only. For other OpenAI-compatible services (Berget.ai and others)
         // use generic or its other name openai-compatible.
-        "type": "ollama"
+        "type": "ollama",
+        // concurrent_models: true when this local server keeps more than one model loaded at once
+        // (for example Ollama with OLLAMA_MAX_LOADED_MODELS > 1, LM Studio with spare VRAM, or llama-swap with persistent groups).
+        // Default false: solv skips a classifier on the same local backend and asks before starting a sub-agent on another model there.
+        "concurrent_models": false
       },
       {
         // A server that needs a key, for example a shared vLLM server behind a password.
@@ -167,9 +171,10 @@
     // Session mode at start: Manual, Plan, Edit, Auto or Restricted. Full cannot be saved (use /session-mode full). An unknown value starts in Auto with a warning.
     "default_session_mode": "Auto",
     // Auto mode: the model that checks shell commands that are not plainly read-only (allow or ask you).
-    // "" = the session model. A model id = that model. "off" = no check, every such command asks.
+    // "" = the session model (cloud/generic only; on a local backend solv skips same-model checks to keep its prompt cache and asks you instead).
+    // A model id = that model (skipped on the same local backend unless concurrent_models is true). "off" = no check, every such command asks.
     // Why a different model: a small one on another server also writes session titles, checks all shell commands of one reply
-    // at the same time, and keeps the main model's cache. If it fails, solv warns once and uses the session model.
+    // at the same time, and keeps the main model's cache. If it fails, solv warns once and falls back (asks on local, session model on cloud).
     "classifier_model": "",
     // shell_judge_model: the old name of classifier_model. Still read when classifier_model is empty. Rename it.
     "shell_judge_model": "",

@@ -219,13 +219,15 @@ public class Grep : ITool
             }
         }, CancellationToken.None);
         Ripgrep.Result? found;
+        bool walkDone = false;
         try
         {
-            found = await Ripgrep.SearchAsync(exe, start, pattern, regex != null, comparison == StringComparison.OrdinalIgnoreCase, MaxCounted, MaxFileBytes, SearchTimeout, ct);
+            found = await Ripgrep.SearchAsync(exe, start, pattern, regex != null, comparison == StringComparison.OrdinalIgnoreCase, MaxCounted, MaxFileBytes, SearchTimeout, ct, Filters.AlwaysIgnored);
             if (found != null && !walk.IsCompleted)
             {
                 await Task.WhenAny(walk, Task.Delay(TimeSpan.FromSeconds(1), ct));
             }
+            walkDone = walk.IsCompletedSuccessfully;
         }
         finally
         {
@@ -236,8 +238,8 @@ public class Grep : ITool
             return null;
         }
 
-        string root = Path.GetFullPath(context.SessionData.WorkspaceRoot ?? start);
-        var filter = new SearchFilter(root, Path.GetFullPath(start), context.Ignores);
+        string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(context.SessionData.WorkspaceRoot ?? start));
+        var filter = new SearchFilter(root, Path.TrimEndingDirectorySeparator(Path.GetFullPath(start)), context);
         var byFile = found.Matches
             .Where(m => filter.Allows(m.File))
             .GroupBy(m => m.File, ToolContext.PathComparison == StringComparison.Ordinal ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase)
@@ -273,7 +275,7 @@ public class Grep : ITool
         {
             notes.Add($"… INCOMPLETE: the search stopped after {SearchTimeout.TotalSeconds:0} s, so files not searched yet may also match{(total == 0 ? " (\"no matches\" covers only the files searched)" : "")}. Narrow the path and search again.");
         }
-        if (walk.IsCompletedSuccessfully && SkippedNote(skippedFolders) is { } skippedNote)
+        if (walkDone && SkippedNote(skippedFolders) is { } skippedNote)
         {
             notes.Add(skippedNote);
         }
@@ -301,24 +303,27 @@ public class Grep : ITool
         return (start, Math.Max(0, Ripgrep.CharIndex(m.Text, m.ByteEnd) - start));
     }
 
-    private sealed class SearchFilter(string root, string start, WorkspaceIgnores? ignores)
+    private sealed class SearchFilter(string root, string start, ToolContext context)
     {
-        private readonly Dictionary<string, bool> _dirs = new(StringComparer.OrdinalIgnoreCase);
-        private readonly Dictionary<string, NestedRules> _nested = new(StringComparer.OrdinalIgnoreCase);
+        private static readonly StringComparer PathComparer = ToolContext.PathComparison == StringComparison.Ordinal ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
+        private readonly WorkspaceIgnores? _ignores = context.Ignores;
+        private readonly Dictionary<string, bool> _dirs = new(PathComparer);
+        private readonly Dictionary<string, NestedRules> _nested = new(PathComparer);
 
         public bool Allows(string file)
         {
             string? dir = Path.GetDirectoryName(file);
-            if (dir is null || !DirAllowed(dir) || BinaryExtensions.Contains(Path.GetExtension(file)) || ToolContext.IsLink(file))
+            if (dir is null || !DirAllowed(dir) || BinaryExtensions.Contains(Path.GetExtension(file)) || ToolContext.IsLink(file)
+                || WorkspaceIgnores.IsControlFile(root, file) || context.IsProtectedConfig(file))
             {
                 return false;
             }
-            if (ignores is null)
+            if (_ignores is null)
             {
                 return true;
             }
             string rel = RelativeTo(root, file);
-            return !ignores.Blocked.Matches(rel, false) && !WorkspaceIgnores.SkippedBy(ignores.Skipped.Matches(rel, false), NestedFor(dir), file, false);
+            return !_ignores.Blocked.Matches(rel, false) && !WorkspaceIgnores.SkippedBy(_ignores.Skipped.Matches(rel, false), NestedFor(dir), file, false);
         }
 
         private bool DirAllowed(string dir)
@@ -332,12 +337,13 @@ public class Grep : ITool
                 return known;
             }
             string? parent = Path.GetDirectoryName(dir);
-            bool allowed = parent != null && dir.StartsWith(start, ToolContext.PathComparison) && DirAllowed(parent)
-                && !Filters.AlwaysIgnored.Contains(Path.GetFileName(dir)) && !ToolContext.IsLink(dir);
-            if (allowed && ignores != null)
+            bool allowed = parent != null && IsUnder(dir, start) && DirAllowed(parent)
+                && !Filters.AlwaysIgnored.Contains(Path.GetFileName(dir)) && !ToolContext.IsLink(dir)
+                && !context.IsProtectedConfig(dir);
+            if (allowed && _ignores != null)
             {
                 string rel = RelativeTo(root, dir);
-                allowed = !ignores.Blocked.Matches(rel, true) && !WorkspaceIgnores.SkippedBy(ignores.Skipped.Matches(rel, true), NestedFor(parent!), dir, true);
+                allowed = !_ignores.Blocked.Matches(rel, true) && !WorkspaceIgnores.SkippedBy(_ignores.Skipped.Matches(rel, true), NestedFor(parent!), dir, true);
             }
             _dirs[dir] = allowed;
             return allowed;
@@ -345,7 +351,7 @@ public class Grep : ITool
 
         private NestedRules NestedFor(string dir)
         {
-            if (dir.Equals(root, ToolContext.PathComparison) || !dir.StartsWith(root, ToolContext.PathComparison))
+            if (dir.Equals(root, ToolContext.PathComparison) || !IsUnder(dir, root))
             {
                 return [];
             }
@@ -362,6 +368,11 @@ public class Grep : ITool
             _nested[dir] = rules;
             return rules;
         }
+    }
+
+    private static bool IsUnder(string path, string folder)
+    {
+        return path.StartsWith(Path.EndsInDirectorySeparator(folder) ? folder : folder + Path.DirectorySeparatorChar, ToolContext.PathComparison);
     }
 
     private sealed class WalkOrder(string start) : IComparer<string>
@@ -502,10 +513,10 @@ public class Grep : ITool
 
     internal static IEnumerable<string> EnumerateFiles(string start, ToolContext context, List<string>? skippedFolders = null, bool listFiles = true, CancellationToken stop = default)
     {
-        string root = Path.GetFullPath(context.SessionData.WorkspaceRoot ?? start);
+        string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(context.SessionData.WorkspaceRoot ?? start));
         WorkspaceIgnores? ignores = context.Ignores;
         var dirs = new Stack<(string Dir, NestedRules Nested)>();
-        dirs.Push((start, ignores == null ? [] : AncestorRules(root, Path.GetFullPath(start))));
+        dirs.Push((start, ignores == null ? [] : AncestorRules(root, Path.TrimEndingDirectorySeparator(Path.GetFullPath(start)))));
 
         while (dirs.Count > 0 && !stop.IsCancellationRequested)
         {
@@ -523,13 +534,18 @@ public class Grep : ITool
             }
 
             var nested = inherited;
-            if (ignores != null && !Path.GetFullPath(dir).Equals(root, ToolContext.PathComparison) && WorkspaceIgnores.ForFolder(dir) is { } own)
+            string fullDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(dir));
+            if (ignores != null && !fullDir.Equals(root, ToolContext.PathComparison) && WorkspaceIgnores.ForFolder(dir) is { } own)
             {
-                nested = [.. inherited, (Path.GetFullPath(dir), own)];
+                nested = [.. inherited, (fullDir, own)];
             }
 
             foreach (var file in files.Order(StringComparer.OrdinalIgnoreCase).ThenBy(f => f, StringComparer.Ordinal))
             {
+                if (WorkspaceIgnores.IsControlFile(root, file) || context.IsProtectedConfig(file))
+                {
+                    continue;
+                }
                 if (ignores != null)
                 {
                     string rel = RelativeTo(root, file);
@@ -548,7 +564,7 @@ public class Grep : ITool
             var ordered = subDirs.Order(StringComparer.OrdinalIgnoreCase).ThenBy(d => d, StringComparer.Ordinal).Reverse();
             foreach (var subDir in ordered)
             {
-                if (Filters.AlwaysIgnored.Contains(Path.GetFileName(subDir)))
+                if (Filters.AlwaysIgnored.Contains(Path.GetFileName(subDir)) || context.IsProtectedConfig(subDir))
                 {
                     continue;
                 }
@@ -577,7 +593,7 @@ public class Grep : ITool
     private static NestedRules AncestorRules(string root, string start)
     {
         var folders = new List<string>();
-        for (string? dir = start; dir != null && !dir.Equals(root, ToolContext.PathComparison) && dir.StartsWith(root, ToolContext.PathComparison); dir = Path.GetDirectoryName(dir))
+        for (string? dir = start; dir != null && !dir.Equals(root, ToolContext.PathComparison) && IsUnder(dir, root); dir = Path.GetDirectoryName(dir))
         {
             folders.Insert(0, dir);
         }

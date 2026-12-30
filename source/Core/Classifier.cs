@@ -7,7 +7,7 @@ namespace SolventiusHarness.Core;
 
 public record ShellVerdict(bool Allow, string Reason);
 
-public record ClassifierTarget(HttpClient Http, IInferenceBackend Inference, string Model);
+public record ClassifierTarget(HttpClient Http, IInferenceBackend Inference, string Model, bool AllowConcurrent = false);
 
 public class Classifier
 {
@@ -36,6 +36,8 @@ public class Classifier
     private readonly SessionUsage _usage;
     private readonly ILogger _log;
     private readonly Dictionary<string, HttpClient> _ownClients = [];
+    private readonly HashSet<string> _sameBackendWarned = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _localSameModelWarned = new(StringComparer.OrdinalIgnoreCase);
     private readonly Lock _clientLock = new();
     private volatile bool _busy;
     private volatile bool _failed;
@@ -59,7 +61,7 @@ public class Classifier
 
     public bool Busy { get => _busy; set => _busy = value; }
 
-    public ClassifierTarget? SecondModel(string? sessionModel)
+    public ClassifierTarget? SecondModel(string? sessionModel, HttpClient? sessionHttp = null, IInferenceBackend? sessionInference = null)
     {
         string name = ModelSetting;
         if (_failed || Busy || name.Length == 0 || !Enabled || string.Equals(name, sessionModel, StringComparison.OrdinalIgnoreCase))
@@ -82,7 +84,29 @@ public class Classifier
             Fail($"model '{name}' has no usable endpoint");
             return null;
         }
-        return new ClassifierTarget(http, found.Backend?.Inference ?? new GenericBackend(), found.Id);
+        bool allowConcurrent = found.Backend?.Settings.ConcurrentModels == true;
+        bool isLocal = sessionInference?.IsLocal == true || found.Backend?.Inference.IsLocal == true;
+        bool sameAddress = sessionHttp?.BaseAddress != null && Equals(http.BaseAddress, sessionHttp.BaseAddress);
+        if (isLocal && sameAddress && !allowConcurrent)
+        {
+            WarnOnce(_sameBackendWarned, $"{sessionModel}\0{found.Id}",
+                $"Classifier model '{found.Id}' shares backend {http.BaseAddress} with {sessionModel} and would unload it; skipping classifier for this model (set concurrent_models: true on the backend if it keeps both loaded).");
+            return null;
+        }
+        return new ClassifierTarget(http, found.Backend?.Inference ?? new GenericBackend(), found.Id, allowConcurrent);
+    }
+
+    private void WarnOnce(HashSet<string> seen, string key, string message)
+    {
+        lock (_clientLock)
+        {
+            if (!seen.Add(key))
+            {
+                return;
+            }
+        }
+        _log.LogInfo(message);
+        Interlocked.Exchange(ref _warning, message);
     }
 
     public void Fail(string reason)
@@ -93,7 +117,7 @@ public class Classifier
         }
         _failed = true;
         _log.LogError($"classifier model failed: {reason}");
-        Interlocked.Exchange(ref _warning, $"The classifier model failed ({reason}). Shell checks and session titles use the session model until solv restarts.");
+        Interlocked.Exchange(ref _warning, $"The classifier model failed ({reason}). Until solv restarts, shell checks ask on local models or use the session model on cloud, and session titles use the session model.");
     }
 
     public string? TakeWarning()
@@ -101,9 +125,9 @@ public class Classifier
         return Interlocked.Exchange(ref _warning, null);
     }
 
-    public void StartWarmUp(HttpClient? sessionHttp, string? sessionModel, CancellationToken ct)
+    public void StartWarmUp(HttpClient? sessionHttp, string? sessionModel, CancellationToken ct, IInferenceBackend? sessionInference = null)
     {
-        if (WarmUpTask != null || SecondModel(sessionModel) is not { } target || Equals(target.Http.BaseAddress, sessionHttp?.BaseAddress))
+        if (WarmUpTask != null || SecondModel(sessionModel, sessionHttp, sessionInference) is not { } target || (Equals(target.Http.BaseAddress, sessionHttp?.BaseAddress) && !target.AllowConcurrent))
         {
             return;
         }
@@ -137,7 +161,7 @@ public class Classifier
         {
             return new ShellVerdict(false, $"command is longer than {MaxCommandLength} characters, not sent to the classifier");
         }
-        if (SecondModel(sessionModel) is { } second)
+        if (SecondModel(sessionModel, sessionHttp, sessionInference) is { } second)
         {
             (ShellVerdict? verdict, string? error) = await SendCheckAsync(second, command, userRequest, workspace, ct);
             if (verdict != null)
@@ -145,6 +169,15 @@ public class Classifier
                 return verdict;
             }
             Fail(error ?? "no reply");
+        }
+        if (sessionInference.IsLocal)
+        {
+            if (string.IsNullOrEmpty(ModelSetting) || string.Equals(ModelSetting, sessionModel, StringComparison.OrdinalIgnoreCase))
+            {
+                WarnOnce(_localSameModelWarned, sessionModel ?? "",
+                    $"Skipped same-model shell classifier on local model {sessionModel} to keep its prompt cache; asking you instead. Set classifier_model to a model on another backend to check commands automatically.");
+            }
+            return new ShellVerdict(false, "");
         }
         if (sessionHttp == null || string.IsNullOrEmpty(sessionModel))
         {

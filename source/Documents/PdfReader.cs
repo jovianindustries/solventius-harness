@@ -8,6 +8,8 @@ namespace SolventiusHarness.Documents;
 
 public sealed class PdfReader : IDocumentReader
 {
+    public const int MaxChars = 8 * 1024 * 1024;
+
     private static readonly (string Ligature, string Letters)[] Ligatures =
         [("ﬀ", "ff"), ("ﬁ", "fi"), ("ﬂ", "fl"), ("ﬃ", "ffi"), ("ﬄ", "ffl"), ("ﬅ", "st"), ("ﬆ", "st")];
 
@@ -30,7 +32,14 @@ public sealed class PdfReader : IDocumentReader
             {
                 var pageText = ContentOrderTextExtractor.GetText(page);
                 anyText |= !string.IsNullOrWhiteSpace(pageText);
-                text.Append($"--- page {page.Number} ---\n").Append(pageText.TrimEnd()).Append('\n');
+                string header = $"--- page {page.Number} ---\n";
+                string body = pageText.TrimEnd();
+                if (text.Length + header.Length + body.Length + 1 > MaxChars)
+                {
+                    text.Append("[PDF is too large; remaining pages omitted]\n");
+                    break;
+                }
+                text.Append(header).Append(body).Append('\n');
             }
             if (!anyText)
             {

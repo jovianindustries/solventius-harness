@@ -302,21 +302,21 @@ public class BackendProviderTests
     [Fact]
     public async Task Lm_studio_context_size_comes_from_the_loaded_instance()
     {
-        var provider = Provider(Routes(("/api/v1/models", LmStudioJson)), type: "lmstudio", activeModel: "google/gemma-4-26b-a4b");
+        var client = Client(Routes(("/api/v1/models", LmStudioJson)));
 
-        await provider.GetBackendAsync(TestContext.Current.CancellationToken);
+        var ctx = await new LmStudio().GetCtxSizeAsync(client, "google/gemma-4-26b-a4b", TestContext.Current.CancellationToken);
 
-        Assert.Equal(4096, provider.BackendData!.ActiveModelCtxSize);
+        Assert.Equal(4096, ctx);
     }
 
     [Fact]
     public async Task Lm_studio_model_not_loaded_has_unknown_context_size()
     {
-        var provider = Provider(Routes(("/api/v1/models", LmStudioJson)), type: "lmstudio", activeModel: "openai/gpt-oss-20b");
+        var client = Client(Routes(("/api/v1/models", LmStudioJson)));
 
-        await provider.GetBackendAsync(TestContext.Current.CancellationToken);
+        var ctx = await new LmStudio().GetCtxSizeAsync(client, "openai/gpt-oss-20b", TestContext.Current.CancellationToken);
 
-        Assert.Null(provider.BackendData!.ActiveModelCtxSize);
+        Assert.Null(ctx);
     }
 
     [Fact]
@@ -391,11 +391,14 @@ public class BackendProviderTests
     [InlineData(VllmJson, "Qwen/Qwen3-8B", 40960)]
     public async Task Active_model_context_size_comes_from_the_server(string body, string activeModel, int expected)
     {
-        var provider = Provider(new StubHandler(body), activeModel: activeModel);
+        var client = Client(new StubHandler(body));
+        var settings = new HarnessSettings();
+        var provider = new BackendProvider(client, settings, new Backends { Id = "test", Endpoint = "http://host:11434" });
 
-        await provider.GetBackendAsync(TestContext.Current.CancellationToken);
+        var backend = await provider.GetBackendAsync(TestContext.Current.CancellationToken);
+        var ctx = await backend.GetCtxSizeAsync(client, activeModel, TestContext.Current.CancellationToken);
 
-        Assert.Equal(expected, provider.BackendData!.ActiveModelCtxSize);
+        Assert.Equal(expected, ctx);
     }
 
     [Theory]
@@ -403,22 +406,21 @@ public class BackendProviderTests
     [InlineData("\"context_length\":32768,", "")]
     public async Task Zero_or_missing_context_size_is_unknown(string from, string to)
     {
-        var provider = Provider(new StubHandler(LlamaSwapJson.Replace(from, to)), activeModel: "lfm2.5-8b-a1b-cpu");
+        var client = Client(new StubHandler(LlamaSwapJson.Replace(from, to)));
 
-        await provider.GetBackendAsync(TestContext.Current.CancellationToken);
+        var ctx = await new LlamaSwap().GetCtxSizeAsync(client, "lfm2.5-8b-a1b-cpu", TestContext.Current.CancellationToken);
 
-        Assert.Null(provider.BackendData!.ActiveModelCtxSize);
+        Assert.Null(ctx);
     }
 
     [Fact]
-    public async Task Active_model_not_on_the_server_asks_no_context_size()
+    public async Task Get_backend_does_not_fetch_context_size_during_detection()
     {
         var handler = new StubHandler(LlamaSwapJson);
-        var provider = Provider(handler, activeModel: "somewhere-else");
+        var provider = Provider(handler, activeModel: "lfm2.5-8b-a1b-cpu");
 
         await provider.GetBackendAsync(TestContext.Current.CancellationToken);
 
-        Assert.Null(provider.BackendData!.ActiveModelCtxSize);
         Assert.Equal(2, handler.Requests.Count);
     }
 
@@ -443,21 +445,21 @@ public class BackendProviderTests
     [Fact]
     public async Task Ollama_context_size_comes_from_running_models()
     {
-        var provider = Provider(Routes(("/api/tags", OllamaTagsJson), ("/api/ps", OllamaPsJson)), type: "ollama", activeModel: "qwen3:8b");
+        var client = Client(Routes(("/api/tags", OllamaTagsJson), ("/api/ps", OllamaPsJson)));
 
-        await provider.GetBackendAsync(TestContext.Current.CancellationToken);
+        var ctx = await new Ollama().GetCtxSizeAsync(client, "qwen3:8b", TestContext.Current.CancellationToken);
 
-        Assert.Equal(8192, provider.BackendData!.ActiveModelCtxSize);
+        Assert.Equal(8192, ctx);
     }
 
     [Fact]
     public async Task Ollama_model_not_running_has_unknown_context_size()
     {
-        var provider = Provider(Routes(("/api/tags", OllamaTagsJson), ("/api/ps", OllamaPsJson)), type: "ollama", activeModel: "llava:latest");
+        var client = Client(Routes(("/api/tags", OllamaTagsJson), ("/api/ps", OllamaPsJson)));
 
-        await provider.GetBackendAsync(TestContext.Current.CancellationToken);
+        var ctx = await new Ollama().GetCtxSizeAsync(client, "llava:latest", TestContext.Current.CancellationToken);
 
-        Assert.Null(provider.BackendData!.ActiveModelCtxSize);
+        Assert.Null(ctx);
     }
 
     [Fact]
@@ -469,7 +471,6 @@ public class BackendProviderTests
         await provider.GetBackendAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal("m", Assert.Single(provider.BackendData!.AppModels!).Id);
-        Assert.Null(provider.BackendData.ActiveModelCtxSize);
         Assert.All(handler.Requests, uri => Assert.Equal("/v1/models", uri.AbsolutePath));
     }
 
@@ -487,12 +488,35 @@ public class BackendProviderTests
     [Fact]
     public async Task Generic_backend_reads_context_length_when_given()
     {
-        var handler = new StubHandler("""{"object":"list","data":[{"id":"m","context_length":131072}]}""");
-        var provider = Provider(handler, type: "generic", activeModel: "m");
+        var client = Client(new StubHandler("""{"object":"list","data":[{"id":"m","context_length":131072}]}"""));
 
-        await provider.GetBackendAsync(TestContext.Current.CancellationToken);
+        var ctx = await new GenericBackend().GetCtxSizeAsync(client, "m", TestContext.Current.CancellationToken);
 
-        Assert.Equal(131072, provider.BackendData!.ActiveModelCtxSize);
+        Assert.Equal(131072, ctx);
+    }
+
+    [Fact]
+    public async Task Ollama_single_model_info_reads_capabilities_from_api_show()
+    {
+        var handler = new StubHandler((request, _) =>
+        {
+            if (request.Method == HttpMethod.Post && request.RequestUri!.AbsolutePath == "/api/show")
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"capabilities":["completion","tools","thinking","vision"]}""", Encoding.UTF8, "application/json")
+                };
+            }
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+
+        var info = await new Ollama().GetAppModelInfoAsync(Client(handler), "qwen3:8b", TestContext.Current.CancellationToken);
+
+        Assert.Equal("qwen3:8b", info.Id);
+        Assert.True(info.Features.ToolCalling);
+        Assert.True(info.Features.Thinking);
+        Assert.True(info.InputSupport.Vision);
+        Assert.True(info.InputSupport.Text);
     }
 
     [Fact]
@@ -504,6 +528,27 @@ public class BackendProviderTests
 
         Assert.Equal(BackendType.LlamaSwap, backend.Type);
         Assert.Null(provider.BackendData!.AppModels);
-        Assert.Null(provider.BackendData.ActiveModelCtxSize);
+    }
+
+    [Fact]
+    public async Task Malformed_api_key_warns_instead_of_throwing()
+    {
+        string envName = $"SOLV_TEST_BAD_KEY_{Guid.NewGuid():N}";
+        Environment.SetEnvironmentVariable(envName, "bad\r\nkey");
+        try
+        {
+            var client = Client(new StubHandler("""{"object":"list","data":[{"id":"m"}]}"""));
+            var provider = new BackendProvider(client, new HarnessSettings(), new Backends { Id = "local", Type = "generic", Endpoint = "http://host:11434", ApiKeyEnv = envName });
+
+            var backend = await provider.GetBackendAsync(TestContext.Current.CancellationToken);
+
+            Assert.Equal(BackendType.Generic, backend.Type);
+            Assert.Null(client.DefaultRequestHeaders.Authorization);
+            Assert.Contains(provider.Warnings, w => w.Message.Contains("invalid HTTP header characters", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(envName, null);
+        }
     }
 }

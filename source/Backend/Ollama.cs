@@ -1,3 +1,5 @@
+using System.Text.Json.Nodes;
+
 using SolventiusHarness.Core;
 
 namespace SolventiusHarness.Backend;
@@ -23,6 +25,7 @@ public record OllamaModel
 public class Ollama : IInferenceBackend
 {
     public BackendType Type { get; } = BackendType.Ollama;
+    public string? ModelListError { get; private set; }
 
     public async Task<int?> GetCtxSizeAsync(HttpClient httpClient, string id, CancellationToken ct)
     {
@@ -33,13 +36,21 @@ public class Ollama : IInferenceBackend
 
     public async Task<AppModelInfo> GetAppModelInfoAsync(HttpClient httpClient, string id, CancellationToken ct)
     {
+        var body = new JsonObject { ["model"] = id }.ToJsonString();
+        var shown = await BackendHttp.PostJsonAsync(httpClient, "api/show", body, Json.Api.OllamaModel, ct);
+        if (shown?.Capabilities is { Count: > 0 })
+        {
+            shown.Model = string.IsNullOrEmpty(shown.Model) ? id : shown.Model;
+            return ToCapabilities(shown);
+        }
         var models = await GetAppModelInfoListAsync(httpClient, ct);
         return models.Find(m => m.Id == id) ?? new AppModelInfo { Id = id };
     }
 
     public async Task<List<AppModelInfo>> GetAppModelInfoListAsync(HttpClient httpClient, CancellationToken ct)
     {
-        var tags = await BackendHttp.GetJsonAsync(httpClient, "api/tags", Json.Api.OllamaModelList, ct);
+        ModelListError = null;
+        var tags = await BackendHttp.GetJsonAsync(httpClient, "api/tags", Json.Api.OllamaModelList, ct, onError: error => ModelListError = error);
         return tags?.Models?
             .Where(m => !string.IsNullOrEmpty(IdOf(m)))
             .Select(ToCapabilities)
@@ -78,6 +89,11 @@ public class Ollama : IInferenceBackend
 
     public Task<ChatResult> SendChatAsync(HttpClient httpClient, ChatRequest request, ModelThinking? thinking, CancellationToken ct, IChatStream? stream = null)
     {
-        return OpenAiChat.SendLocalAsync(httpClient, request, thinking, ct, stream);
+        var outgoing = request with
+        {
+            ChatTemplateKwargs = null,
+            ReasoningEffort = thinking?.Enabled == false ? "none" : string.IsNullOrEmpty(thinking?.Level) ? null : thinking.Level,
+        };
+        return OpenAiChat.SendAsync(httpClient, OpenAiChat.LocalPath, outgoing, ct, null, stream);
     }
 }

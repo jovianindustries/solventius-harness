@@ -27,7 +27,7 @@ public class Logger : ILogger, IDisposable
 
     public string? Open(string folder, string sessionId)
     {
-        string name = $"session-{Clock():yyyyMMdd-HHmmss}-{sessionId[..Math.Min(8, sessionId.Length)]}";
+        string name = $"session-{Clock():yyyyMMdd-HHmmss}-{SafeSessionId(sessionId)}";
         string logPath = Path.Combine(folder, name + LogExtension);
         StreamWriter? log = null;
         try
@@ -37,11 +37,13 @@ public class Logger : ILogger, IDisposable
             var transcript = OpenFile(Path.Combine(folder, name + TranscriptExtension));
             lock (_lock)
             {
+                DisposeWriter(ref _log);
+                DisposeWriter(ref _transcript);
                 _log = log;
                 _transcript = transcript;
             }
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
         {
             if (log != null)
             {
@@ -55,6 +57,12 @@ public class Logger : ILogger, IDisposable
         LogInfo(about);
         LogTranscript("harness", about);
         return null;
+    }
+
+    internal static string SafeSessionId(string? sessionId)
+    {
+        var chars = (sessionId ?? "").Where(char.IsAsciiLetterOrDigit).Take(8).ToArray();
+        return chars.Length > 0 ? new string(chars) : "session";
     }
 
     public void LogError(Error e)
@@ -137,7 +145,20 @@ public class Logger : ILogger, IDisposable
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ObjectDisposedException)
         {
-            writer = null;
+            DisposeWriter(ref writer);
+        }
+    }
+
+    private static void DisposeWriter(ref StreamWriter? writer)
+    {
+        var old = writer;
+        writer = null;
+        try
+        {
+            old?.Dispose();
+        }
+        catch
+        {
         }
     }
 

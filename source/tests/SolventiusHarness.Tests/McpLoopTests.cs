@@ -94,6 +94,18 @@ public class McpLoopTests : IDisposable
     }
 
     [Fact]
+    public async Task Leaving_restricted_mode_mid_session_defers_many_mcp_tools_behind_tool_search()
+    {
+        ManyTools();
+        _server.Reply("one").Reply("two");
+
+        await Run(new FakeUi("first", "/session-mode auto", "second"), SessionMode.Restricted);
+
+        Assert.Equal(["read_file"], ToolNames(0));
+        Assert.Equal(["read_file", "tool_search"], ToolNames(1));
+    }
+
+    [Fact]
     public async Task Many_mcp_tools_are_deferred_behind_tool_search_and_load_on_select()
     {
         ManyTools();
@@ -102,10 +114,11 @@ public class McpLoopTests : IDisposable
         await Run(new FakeUi("use tool3"), SessionMode.Auto);
 
         Assert.Equal(["read_file", "tool_search"], ToolNames(0));
-        var search = _server.Requests[0]["tools"]!.AsArray().Last()!["function"]!["description"]!.GetValue<string>();
-        Assert.Contains("- unity__tool7: [MCP server unity] Paint the terrain.", search);
-        Assert.Equal(["read_file", "unity__tool3", "tool_search"], ToolNames(1));
-        Assert.DoesNotContain("unity__tool3:", _server.Requests[1]["tools"]!.AsArray().Last()!["function"]!["description"]!.GetValue<string>());
+        var search0 = _server.Requests[0]["tools"]!.AsArray()[1]!["function"]!["description"]!.GetValue<string>();
+        Assert.Contains("- unity__tool7: [MCP server unity] Paint the terrain.", search0);
+        Assert.Equal(["read_file", "tool_search", "unity__tool3"], ToolNames(1));
+        var search1 = _server.Requests[1]["tools"]!.AsArray()[1]!["function"]!["description"]!.GetValue<string>();
+        Assert.Equal(search0, search1);
         Assert.Equal("ran tool3", UntrustedInput.Unwrap((string?)_server.MessagesOf(2)[^1]!["content"] ?? ""));
     }
 
@@ -208,7 +221,7 @@ public class McpLoopTests : IDisposable
     {
         ScreenshotTool();
         _server.CallTools(("unity__read_scene", new { }), ("unity__read_scene", new { a = 1 })).Reply("I see a pixel");
-        var ui = new FakeUi("look at the scene");
+        var ui = new FakeUi("look at the scene") { ConfirmAnswer = true };
 
         await Run(ui, SessionMode.Auto);
 

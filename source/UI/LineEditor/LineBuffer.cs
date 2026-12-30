@@ -46,13 +46,28 @@ public class LineBuffer
         Cursor = start + text.Length;
     }
 
-    public void Backspace()
+    public void ReplaceRange(int start, int end, string text)
     {
         Save();
+        _text.Remove(start, end - start).Insert(start, text);
+        int delta = text.Length - (end - start);
+        if (Cursor >= end)
+        {
+            Cursor += delta;
+        }
+        else if (Cursor > start)
+        {
+            Cursor = start + text.Length;
+        }
+    }
+
+    public void Backspace()
+    {
         if (Cursor == 0)
         {
             return;
         }
+        Save();
 
         int start = PreviousIndex(Cursor);
         _text.Remove(start, Cursor - start);
@@ -61,11 +76,11 @@ public class LineBuffer
 
     public void Delete()
     {
-        Save();
         if (Cursor >= _text.Length)
         {
             return;
         }
+        Save();
 
         _text.Remove(Cursor, NextIndex(Cursor) - Cursor);
     }
@@ -111,41 +126,58 @@ public class LineBuffer
 
     public void DeleteWordBefore()
     {
-        Save();
         int start = WordStartBefore(Cursor);
+        if (start == Cursor)
+        {
+            return;
+        }
+        Save();
         _text.Remove(start, Cursor - start);
         Cursor = start;
     }
 
     public void DeleteWordAfter()
     {
-        Save();
         int start = Cursor;
         WordRight();
-        _text.Remove(start, Cursor - start);
+        if (Cursor == start)
+        {
+            return;
+        }
+        int end = Cursor;
         Cursor = start;
+        Save();
+        _text.Remove(start, end - start);
     }
 
     public void DeleteToLineStart()
     {
-        Save();
         int start = LineStartOf(Cursor);
         if (start == Cursor && start > 0)
         {
             start--;
         }
+        if (start == Cursor)
+        {
+            return;
+        }
+        Save();
         _text.Remove(start, Cursor - start);
         Cursor = start;
     }
 
     public void DeleteToLineEnd()
     {
-        Save();
         int end = LineEndOf(Cursor);
         if (end == Cursor && end < _text.Length)
         {
             end++;
         }
+        if (end == Cursor)
+        {
+            return;
+        }
+        Save();
         _text.Remove(Cursor, end - Cursor);
     }
 
@@ -159,7 +191,7 @@ public class LineBuffer
 
         int column = Cursor - start;
         int previousStart = LineStartOf(start - 1);
-        Cursor = Math.Min(previousStart + column, start - 1);
+        Cursor = AlignSurrogate(Math.Min(previousStart + column, start - 1));
         return true;
     }
 
@@ -173,8 +205,13 @@ public class LineBuffer
 
         int column = Cursor - LineStartOf(Cursor);
         int nextStart = end + 1;
-        Cursor = Math.Min(nextStart + column, LineEndOf(nextStart));
+        Cursor = AlignSurrogate(Math.Min(nextStart + column, LineEndOf(nextStart)));
         return true;
+    }
+
+    private int AlignSurrogate(int index)
+    {
+        return index > 0 && index < _text.Length && char.IsLowSurrogate(_text[index]) && char.IsHighSurrogate(_text[index - 1]) ? index - 1 : index;
     }
 
     public bool Undo()

@@ -62,7 +62,11 @@ public sealed class MirrorUi : IUserInterface
         }
 
         _web.ShowWaiting(mode, target);
-        var line = await _terminal.ReadInputAsync(mode, ct, target);
+        string? line;
+        using (_web.BeginReadingInput())
+        {
+            line = await _terminal.ReadInputAsync(mode, ct, target);
+        }
         _web.ShowReceived(line);
         return line;
     }
@@ -147,7 +151,7 @@ public sealed class MirrorUi : IUserInterface
         set => _terminal.OpenAgentLog = value;
     }
 
-    public bool CanWake => _editor() is not null && _terminal.CanWake;
+    public bool CanWake => _editor() is not null ? _terminal.CanWake : _webRunning() && _web.CanWake;
 
     public void StartTurn()
     {
@@ -286,7 +290,7 @@ public sealed class MirrorUi : IUserInterface
         _web.ShowToolResult(name, result, view);
     }
 
-    public void ShowStats(Timings timings, int contextSize)
+    public void ShowStats(Timings? timings, int contextSize)
     {
         _terminal.ShowStats(timings, contextSize);
         _web.ShowStats(timings, contextSize);

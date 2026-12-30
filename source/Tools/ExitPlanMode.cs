@@ -106,13 +106,40 @@ public class ExitPlanMode : ITool
         {
             return null;
         }
+        string config = Path.Combine(root, context.SessionData.ConfigFolder);
+        string folder = Path.Combine(config, PlansFolder);
+        if (ToolContext.IsLink(config) || ToolContext.IsLink(folder))
+        {
+            return null;
+        }
         try
         {
-            string folder = Path.Combine(root, context.SessionData.ConfigFolder, PlansFolder);
             Directory.CreateDirectory(folder);
-            string name = $"{DateTime.Now:yyyyMMdd-HHmmss}.md";
-            File.WriteAllText(Path.Combine(folder, name), plan.Trim() + "\n");
-            return $"{context.SessionData.ConfigFolder}/{PlansFolder}/{name}";
+            string stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
+            byte[] data = System.Text.Encoding.UTF8.GetBytes(plan.Trim() + "\n");
+            for (int number = 1; ; number++)
+            {
+                string name = number == 1 ? $"{stamp}.md" : $"{stamp}-{number}.md";
+                string path = Path.Combine(folder, name);
+                if (File.Exists(path) || ToolContext.IsLink(path))
+                {
+                    continue;
+                }
+                FileStream stream;
+                try
+                {
+                    stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write);
+                }
+                catch (IOException) when (File.Exists(path))
+                {
+                    continue;
+                }
+                using (stream)
+                {
+                    stream.Write(data);
+                }
+                return $"{context.SessionData.ConfigFolder}/{PlansFolder}/{name}";
+            }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {

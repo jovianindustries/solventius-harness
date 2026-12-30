@@ -58,9 +58,14 @@ public static class WebSessions
         }
 
         var kill = Array.IndexOf(args, KillArgument);
-        if (kill >= 0 && kill + 1 < args.Length)
+        if (kill >= 0)
         {
             Console.OutputEncoding = Encoding.UTF8;
+            if (kill + 1 >= args.Length || string.IsNullOrWhiteSpace(args[kill + 1]))
+            {
+                Console.WriteLine($"Give the session id to stop: solv {KillArgument} <id> (run solv {ListArgument} to see them).");
+                return 1;
+            }
             var (code, text) = await KillAsync(configFolder, args[kill + 1]);
             Console.WriteLine(text);
             return code;
@@ -135,15 +140,35 @@ public static class WebSessions
 
         using (process)
         {
+            var matches = SessionRegistry.MatchesProcess(session, process);
+            if (matches == false)
+            {
+                SessionRegistry.Delete(folder, session.Id);
+                return (0, $"Stopped {session.Id} ({session.Workspace}).");
+            }
+            if (matches is null)
+            {
+                return (1, $"Could not stop {session.Id}: could not verify process {session.Pid}.");
+            }
             if (!IsSolvProcess(process))
             {
                 SessionRegistry.Delete(folder, session.Id);
                 return (1, $"Did not stop {session.Id}: process {session.Pid} is not solv. Removed the stale entry.");
             }
-            if (process.WaitForExit(ExitWaitMs) || SessionRegistry.IsAlive(session) == false)
+            if (process.WaitForExit(ExitWaitMs))
             {
                 SessionRegistry.Delete(folder, session.Id);
                 return (0, $"Stopped {session.Id} ({session.Workspace}).");
+            }
+            matches = SessionRegistry.MatchesProcess(session, process);
+            if (matches == false)
+            {
+                SessionRegistry.Delete(folder, session.Id);
+                return (0, $"Stopped {session.Id} ({session.Workspace}).");
+            }
+            if (matches is null)
+            {
+                return (1, $"Could not stop {session.Id}: could not verify process {session.Pid}.");
             }
 
             try
@@ -170,10 +195,25 @@ public static class WebSessions
         {
             return true;
         }
+        if (!System.Net.IPAddress.TryParse(uri.IdnHost, out var address))
+        {
+            return false;
+        }
         try
         {
-            return System.Net.IPAddress.TryParse(uri.IdnHost, out var address)
-                && System.Net.Dns.GetHostAddresses(System.Net.Dns.GetHostName()).Contains(address);
+            if (System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()
+                .SelectMany(n => n.GetIPProperties().UnicastAddresses)
+                .Any(a => a.Address.Equals(address)))
+            {
+                return true;
+            }
+        }
+        catch (System.Net.NetworkInformation.NetworkInformationException)
+        {
+        }
+        try
+        {
+            return System.Net.Dns.GetHostAddresses(System.Net.Dns.GetHostName()).Contains(address);
         }
         catch (System.Net.Sockets.SocketException)
         {

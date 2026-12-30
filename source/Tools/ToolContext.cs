@@ -171,10 +171,14 @@ public class ToolContext(HarnessSettings harnessSettings, SessionData sessionDat
         return full;
     }
 
-    private bool IsProtectedConfig(string path)
+    internal bool IsProtectedConfig(string path)
     {
+        if (CanonicalPath(path) is not { } canonical)
+        {
+            return true;
+        }
         string credentials = Path.GetFullPath(CredentialsPath);
-        return IsClosedConfig(path) || path.Equals(credentials, PathComparison) || path.StartsWith(credentials + ".", PathComparison);
+        return IsClosedConfig(canonical) || canonical.Equals(credentials, PathComparison) || canonical.StartsWith(credentials + ".", PathComparison);
     }
 
     public static string? CanonicalPath(string full)
@@ -235,7 +239,7 @@ public class ToolContext(HarnessSettings harnessSettings, SessionData sessionDat
             try
             {
                 FileSystemInfo info = Directory.Exists(current) ? new DirectoryInfo(current) : new FileInfo(current);
-                if (info.Exists && info.LinkTarget != null)
+                if (info.LinkTarget != null)
                 {
                     if (++links > 40 || info.ResolveLinkTarget(true) is not { } target)
                     {
@@ -261,7 +265,16 @@ public class ToolContext(HarnessSettings harnessSettings, SessionData sessionDat
         string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(workspaceRoot));
         try
         {
-            return IsBlocked(root, Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(root, path))));
+            string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(root, path)));
+            if (CanonicalPath(full) is not { } canonical)
+            {
+                return false;
+            }
+            if (IsBlocked(root, canonical))
+            {
+                return true;
+            }
+            return RealPath(canonical) is { } real && real != canonical && IsBlocked(root, real);
         }
         catch (Exception e) when (e is ArgumentException or PathTooLongException or NotSupportedException)
         {
@@ -435,14 +448,20 @@ public class ToolContext(HarnessSettings harnessSettings, SessionData sessionDat
 
     public bool ContainsWorkspaceRoot(string path)
     {
-        if (SessionData.WorkspaceRoot is not { } root)
+        if (SessionData.WorkspaceRoot is not { } workspaceRoot)
         {
             return false;
         }
 
-        string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
-        string boundary = Path.EndsInDirectorySeparator(full) ? full : full + Path.DirectorySeparatorChar;
-        return root.Equals(full, StringComparison.OrdinalIgnoreCase)
-               || root.StartsWith(boundary, StringComparison.OrdinalIgnoreCase);
+        string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(workspaceRoot));
+        string? realRoot = RealPath(root);
+        if (CanonicalPath(Path.GetFullPath(path)) is not { } canonical)
+        {
+            return true;
+        }
+        string? real = RealPath(canonical);
+        string[] roots = realRoot != null && realRoot != root ? [root, realRoot] : [root];
+        string[] candidates = real != null && real != canonical ? [canonical, real] : [canonical];
+        return candidates.Any(candidate => roots.Any(r => r.Equals(candidate, PathComparison) || IsUnder(r, candidate)));
     }
 }

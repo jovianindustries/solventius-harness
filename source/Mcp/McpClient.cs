@@ -40,6 +40,7 @@ public sealed class McpClient(IMcpTransport transport, TimeSpan timeout) : IAsyn
     public async Task<List<JsonObject>> ListToolsAsync(CancellationToken ct)
     {
         var tools = new List<JsonObject>();
+        var seenCursors = new HashSet<string>(StringComparer.Ordinal);
         string? cursor = null;
         for (int page = 0; page < MaxPages; page++)
         {
@@ -50,7 +51,7 @@ public sealed class McpClient(IMcpTransport transport, TimeSpan timeout) : IAsyn
                 tools.AddRange(list.OfType<JsonObject>().Where(t => JsonRpc.Text(t["name"]) is { Length: > 0 }));
             }
             cursor = JsonRpc.Text(result["nextCursor"]);
-            if (string.IsNullOrEmpty(cursor))
+            if (string.IsNullOrEmpty(cursor) || !seenCursors.Add(cursor))
             {
                 break;
             }

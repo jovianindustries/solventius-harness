@@ -224,4 +224,22 @@ public class GrepTests : IDisposable
         Assert.Equal(expected, result.Split('\n').Count(l => l.StartsWith('f')));
         Assert.Contains($"{expected} of 120 matches shown", result);
     }
+
+    [Fact]
+    public async Task Grep_and_glob_never_read_solv_control_files()
+    {
+        _ws.Write(".solv/.ignore", "top-secret-nda-rule/\n");
+        _ws.Write(".solv/.toolsignore", "disabled-tool-name\n");
+
+        var grepIgnore = await _ws.Run(new Grep(), new { pattern = "top-secret-nda-rule", path = ".solv" });
+        var grepTools = await _ws.Run(new Grep(), new { pattern = "disabled-tool-name", path = ".solv" });
+        var globSolv = await _ws.Run(new Glob(), new { pattern = "*", path = ".solv" });
+        var globPattern = await _ws.Run(new Glob(), new { pattern = ".solv/*" });
+
+        Assert.DoesNotContain("top-secret-nda-rule", grepIgnore);
+        Assert.DoesNotContain("disabled-tool-name", grepTools);
+        Assert.DoesNotContain(".ignore", globSolv);
+        Assert.DoesNotContain(".toolsignore", globSolv);
+        Assert.DoesNotContain(".ignore", globPattern);
+    }
 }

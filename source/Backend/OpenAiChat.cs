@@ -12,9 +12,12 @@ internal static class OpenAiChat
 
     internal static Task<ChatResult> SendLocalAsync(HttpClient httpClient, ChatRequest request, ModelThinking? thinking, CancellationToken ct, IChatStream? stream = null)
     {
-        request.ReasoningEffort = null;
-        request.ChatTemplateKwargs = thinking is null ? null : new ChatTemplateKwargs { EnableThinking = thinking.Enabled, ReasoningEffort = thinking.Enabled == false ? "off" : thinking.Level };
-        return SendAsync(httpClient, LocalPath, request, ct, null, stream);
+        var local = request with
+        {
+            ReasoningEffort = null,
+            ChatTemplateKwargs = thinking is null ? null : new ChatTemplateKwargs { EnableThinking = thinking.Enabled, ReasoningEffort = thinking.Enabled == false ? "off" : thinking.Level },
+        };
+        return SendAsync(httpClient, LocalPath, local, ct, null, stream);
     }
 
     internal static void DropNullExtras(ChatRequest request)
@@ -93,7 +96,7 @@ internal static class OpenAiChat
         return parts;
     }
 
-    private static readonly HashSet<string> StreamOptionsRejected = [];
+    private static readonly HashSet<(string BaseAddress, string Model)> StreamOptionsRejected = [];
 
     internal static async Task<ChatResult> SendAsync(HttpClient httpClient, string path, ChatRequest request, CancellationToken ct, Action<HttpRequestMessage>? configure = null, IChatStream? stream = null)
     {
@@ -102,19 +105,19 @@ internal static class OpenAiChat
             return await PostAsync(httpClient, path, request with { Stream = null, StreamOptions = null }, ct, configure, null);
         }
 
-        string model = request.Model ?? "";
+        var key = (httpClient.BaseAddress?.AbsoluteUri ?? "", request.Model ?? "");
         bool withUsage;
         lock (StreamOptionsRejected)
         {
-            withUsage = !StreamOptionsRejected.Contains(model);
+            withUsage = !StreamOptionsRejected.Contains(key);
         }
         var streamed = request with { Stream = true, StreamOptions = withUsage ? new StreamOptions { IncludeUsage = true } : null };
         ChatResult result = await PostAsync(httpClient, path, streamed, ct, configure, new OpenAiStream(stream));
-        if (withUsage && result.Status == 400 && result.Error?.Contains("stream_options", StringComparison.OrdinalIgnoreCase) == true)
+        if (withUsage && result.Status is 400 or 422 && !result.ContextExceeded && result.Error?.Contains("stream_options", StringComparison.OrdinalIgnoreCase) == true)
         {
             lock (StreamOptionsRejected)
             {
-                StreamOptionsRejected.Add(model);
+                StreamOptionsRejected.Add(key);
             }
             result = await PostAsync(httpClient, path, streamed with { StreamOptions = null }, ct, configure, new OpenAiStream(stream));
         }

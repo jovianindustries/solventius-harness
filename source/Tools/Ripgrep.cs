@@ -19,7 +19,7 @@ public static class Ripgrep
 
     public sealed record Result(List<Match> Matches, bool StoppedEarly, bool Capped);
 
-    public static async Task<Result?> SearchAsync(string exe, string folder, string pattern, bool regex, bool ignoreCase, int maxPerFile, long maxFileBytes, TimeSpan timeout, CancellationToken ct)
+    public static async Task<Result?> SearchAsync(string exe, string folder, string pattern, bool regex, bool ignoreCase, int maxPerFile, long maxFileBytes, TimeSpan timeout, CancellationToken ct, IEnumerable<string>? excludeFolders = null)
     {
         var psi = new ProcessStartInfo(exe)
         {
@@ -33,6 +33,11 @@ public static class Ripgrep
         foreach (var arg in new[] { "--json", "--no-config", "--hidden", "--no-require-git", "--no-ignore-global", "--no-ignore-parent", "--no-ignore-exclude", "--max-count", maxPerFile.ToString(), "--max-filesize", maxFileBytes.ToString() })
         {
             psi.ArgumentList.Add(arg);
+        }
+        foreach (var excluded in excludeFolders ?? [])
+        {
+            psi.ArgumentList.Add("--glob");
+            psi.ArgumentList.Add($"!{excluded}/");
         }
         if (ignoreCase)
         {
@@ -72,7 +77,8 @@ public static class Ripgrep
             var matches = new List<Match>();
             bool stopped = false;
             bool capped = false;
-            var errors = process.StandardError.ReadToEndAsync(CancellationToken.None);
+            var errors = process.StandardError.ReadToEndAsync(timer.Token);
+            bool aborted = false;
             try
             {
                 while (await process.StandardOutput.ReadLineAsync(timer.Token) is { } line)
@@ -83,27 +89,29 @@ public static class Ripgrep
                         if (matches.Count >= MaxEvents)
                         {
                             capped = true;
+                            aborted = true;
                             break;
                         }
                     }
                 }
+                if (!capped)
+                {
+                    await process.WaitForExitAsync(timer.Token);
+                    await errors;
+                }
             }
             catch (OperationCanceledException)
             {
+                aborted = true;
+                KillProcess(process);
                 ct.ThrowIfCancellationRequested();
                 stopped = true;
             }
             finally
             {
-                if (!process.HasExited)
+                if (aborted)
                 {
-                    try
-                    {
-                        process.Kill(true);
-                    }
-                    catch (InvalidOperationException)
-                    {
-                    }
+                    KillProcess(process);
                 }
             }
 
@@ -111,9 +119,22 @@ public static class Ripgrep
             {
                 return new Result(matches, stopped, capped);
             }
-            await process.WaitForExitAsync(CancellationToken.None);
-            await errors;
             return process.ExitCode is 0 or 1 ? new Result(matches, false, false) : null;
+        }
+    }
+
+    private static void KillProcess(Process process)
+    {
+        if (process.HasExited)
+        {
+            return;
+        }
+        try
+        {
+            process.Kill(true);
+        }
+        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+        {
         }
     }
 

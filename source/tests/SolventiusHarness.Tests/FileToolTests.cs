@@ -592,4 +592,73 @@ public class CredentialsFileToolTests : IDisposable
 
         Assert.Equal("ok: a.txt has 2 lines; nothing at start_line 5", await _ws.Run(new ReadFile(), new { path = "a.txt", start_line = 5 }));
     }
+
+    [Fact]
+    public async Task Read_file_rejects_end_line_before_start_line()
+    {
+        _ws.Write("a.txt", "one\ntwo\nthree");
+
+        var result = await _ws.Run(new ReadFile(), new { path = "a.txt", start_line = 3, end_line = 1 });
+
+        Assert.StartsWith("error:", result);
+    }
+
+    [Fact]
+    public async Task Edit_file_deletion_reports_zero_new_lines()
+    {
+        _ws.Write("a.txt", "one\ntwo\n");
+
+        var result = await _ws.Run(new EditFile(), new { path = "a.txt", old_string = "one\n", new_string = "" });
+
+        Assert.Equal("ok: replaced 1 lines with 0 lines in a.txt", result);
+    }
+
+    [Fact]
+    public async Task Create_file_returns_error_when_parent_is_a_file()
+    {
+        _ws.Write("blocker", "x");
+
+        var result = await _ws.Run(new CreateFile(), new { path = "blocker/child.txt", content = "hi" });
+
+        Assert.StartsWith("error:", result);
+    }
+
+    [Fact]
+    public async Task Recursive_delete_in_full_mode_refuses_folder_holding_protected_config()
+    {
+        _ws.Session.SetSessionMode(SessionMode.Full);
+        string appDir = Path.Combine(Path.GetDirectoryName(_ws.Root)!, $"app-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(Path.Combine(appDir, ".solv"));
+        File.WriteAllText(Path.Combine(appDir, ".solv", "settings.json"), "{}");
+        File.WriteAllText(Path.Combine(appDir, ".solv", ".credentials"), "{}");
+        _ws.Session.AppFolder = appDir;
+        _ws.Context.CredentialsPath = Path.Combine(appDir, ".solv", ".credentials");
+        try
+        {
+            var result = await _ws.Run(new DeleteFileOrFolder(), new { path = appDir, recursive = true });
+
+            Assert.StartsWith("error:", result);
+            Assert.True(File.Exists(Path.Combine(appDir, ".solv", "settings.json")));
+            Assert.True(File.Exists(Path.Combine(appDir, ".solv", ".credentials")));
+        }
+        finally
+        {
+            if (Directory.Exists(appDir))
+            {
+                Directory.Delete(appDir, true);
+            }
+        }
+    }
+
+    [Fact]
+    public void Contains_workspace_root_handles_trailing_separator_and_extended_prefix()
+    {
+        _ws.Session.WorkspaceRoot = _ws.Root + Path.DirectorySeparatorChar;
+
+        Assert.True(_ws.Context.ContainsWorkspaceRoot(_ws.Root));
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.True(_ws.Context.ContainsWorkspaceRoot(@"\\?\" + _ws.Root));
+        }
+    }
 }

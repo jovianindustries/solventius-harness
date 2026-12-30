@@ -67,41 +67,58 @@ public class RunShell : ITool
         }
 
         ProcessStartInfo processStartInfo = Shell.Start(query, ctx.SessionData.WorkspaceRoot!, ctx.HiddenVariables);
-        using Process? process = Process.Start(processStartInfo);
-        if (process == null)
-        {
-            return "error: command could not be run, process failed to spawn";
-        }
-        process.StandardInput.Close();
-
-        using CancellationTokenSource readStop = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var stdout = new CappedOutput();
-        var stderr = new CappedOutput();
-        Task readers = Task.WhenAll(stdout.ReadAsync(process.StandardOutput, readStop.Token), stderr.ReadAsync(process.StandardError, readStop.Token));
-
-        using CancellationTokenSource timeOut = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeOut.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
+        Process? process;
         try
         {
-            await process.WaitForExitAsync(timeOut.Token);
+            process = Process.Start(processStartInfo);
         }
-        catch (OperationCanceledException)
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
         {
-            process.Kill(true);
-            await FinishReading(readers, readStop);
-            if (ct.IsCancellationRequested)
+            return $"error: command could not be run: {e.Message}";
+        }
+        using (process)
+        {
+            if (process == null)
             {
-                throw;
+                return "error: command could not be run, process failed to spawn";
+            }
+            process.StandardInput.Close();
+
+            using CancellationTokenSource readStop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var stdout = new CappedOutput();
+            var stderr = new CappedOutput();
+            Task readers = Task.WhenAll(stdout.ReadAsync(process.StandardOutput, readStop.Token), stderr.ReadAsync(process.StandardError, readStop.Token));
+
+            using CancellationTokenSource timeOut = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeOut.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
+            try
+            {
+                await process.WaitForExitAsync(timeOut.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                try
+                {
+                    process.Kill(true);
+                }
+                catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+                {
+                }
+                await FinishReading(readers, readStop);
+                if (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+
+                return $"error: timed out after {timeoutSeconds} s\n{Truncate(stdout.Text, ctx)}";
             }
 
-            return $"error: timed out after {timeoutSeconds} s\n{Truncate(stdout.Text, ctx)}";
+            bool complete = await FinishReading(readers, readStop);
+            string err = stderr.Text;
+            string body = err.Length == 0 ? stdout.Text : $"{stdout.Text}\nstderr:\n{err}";
+            string note = complete ? "" : "\n[a process started by the command still holds the output open; stopped reading it]";
+            return $"exit code: {process.ExitCode}\n{Truncate(body, ctx)}{note}";
         }
-
-        bool complete = await FinishReading(readers, readStop);
-        string err = stderr.Text;
-        string body = err.Length == 0 ? stdout.Text : $"{stdout.Text}\nstderr:\n{err}";
-        string note = complete ? "" : "\n[a process started by the command still holds the output open; stopped reading it]";
-        return $"exit code: {process.ExitCode}\n{Truncate(body, ctx)}{note}";
     }
 
     private static async Task<bool> FinishReading(Task readers, CancellationTokenSource readStop)
@@ -127,7 +144,7 @@ public class RunShell : ITool
     private sealed class CappedOutput
     {
         private readonly System.Text.StringBuilder _text = new();
-        private int _dropped;
+        private long _dropped;
 
         public string Text
         {
@@ -161,7 +178,7 @@ public class RunShell : ITool
                     }
                 }
             }
-            catch (OperationCanceledException)
+            catch (Exception e) when (e is OperationCanceledException or IOException or ObjectDisposedException)
             {
             }
         }
@@ -186,7 +203,7 @@ public class RunShell : ITool
         return toolArgs.Error == null ? query.Trim() : null;
     }
 
-    private static readonly char[] TokenSeparators = [' ', '\t', '\r', '\n', '|', ';', '&', '<', '>', '(', ')', '`', '\'', '"', '=', ','];
+    private static readonly char[] TokenSeparators = [' ', '\t', '\r', '\n', '|', ';', '&', '<', '>', '(', ')', '{', '}', '`', '\'', '"', '\u2018', '\u2019', '\u201C', '\u201D', '=', ','];
     private static readonly char[] GlobChars = ['*', '?', '['];
 
     public static string? BlockedPathIn(Dictionary<string, JsonElement> args, ToolContext context)
@@ -196,10 +213,11 @@ public class RunShell : ITool
             return null;
         }
         foreach (string token in command.Split(TokenSeparators, StringSplitOptions.RemoveEmptyEntries)
-            .SelectMany(t => t.LastIndexOf(':') is > 1 and var colon ? new[] { t, t[(colon + 1)..] } : [t]))
+            .SelectMany(t => t.LastIndexOf(':') is >= 0 and var colon && !(colon == 1 && char.IsAsciiLetter(t[0])) ? new[] { t, t[(colon + 1)..] } : [t]))
         {
             string path = token;
-            int glob = path.IndexOfAny(GlobChars);
+            bool devicePrefix = path.StartsWith(@"\\?\", StringComparison.Ordinal) || path.StartsWith(@"\\.\", StringComparison.Ordinal);
+            int glob = path.IndexOfAny(GlobChars, devicePrefix ? 4 : 0);
             if (glob >= 0)
             {
                 path = path[..Math.Max(0, path[..glob].LastIndexOfAny(['/', '\\']))];
@@ -209,7 +227,7 @@ public class RunShell : ITool
             {
                 continue;
             }
-            if (context.IsBlockedPath(path.Replace('\\', '/')))
+            if (context.IsBlockedPath(devicePrefix ? path : path.Replace('\\', '/')))
             {
                 return token;
             }

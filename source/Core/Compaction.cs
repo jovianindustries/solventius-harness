@@ -9,6 +9,8 @@ public sealed class Compaction(ChatRequest chat, TurnHistory turn, Func<ContextH
     private bool _summarizedLastStep;
     private bool _paused;
 
+    public Action<CompactOutcome>? OnCompacted { get; init; }
+
     public Timings? Timings
     {
         get => _timings;
@@ -81,7 +83,7 @@ public sealed class Compaction(ChatRequest chat, TurnHistory turn, Func<ContextH
             {
                 report.Outcome(outcome);
             }
-            else if (!outcome.Changed)
+            else if (!outcome.Changed && !outcome.Skipped)
             {
                 ui.ShowInfo("Nothing to compact yet.");
             }
@@ -123,6 +125,7 @@ public sealed class Compaction(ChatRequest chat, TurnHistory turn, Func<ContextH
             return;
         }
         _timings = null;
+        OnCompacted?.Invoke(outcome!);
         showEstimate();
     }
 }

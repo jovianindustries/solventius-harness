@@ -71,11 +71,15 @@ public class ModelCatalog
     public static Uri ApiRoot(Uri endpoint)
     {
         var path = endpoint.AbsolutePath.TrimEnd('/');
-        if (!path.EndsWith("/v1", StringComparison.OrdinalIgnoreCase))
+        if (path.EndsWith("/v1", StringComparison.OrdinalIgnoreCase))
         {
-            return endpoint;
+            path = path[..^"v1".Length];
         }
-        return new UriBuilder(endpoint) { Path = path[..^"v1".Length] }.Uri;
+        else
+        {
+            path += "/";
+        }
+        return path == endpoint.AbsolutePath ? endpoint : new UriBuilder(endpoint) { Path = path }.Uri;
     }
 
     public static HttpClient? ClientFor(string? endpoint, long timeoutSeconds)

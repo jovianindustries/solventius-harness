@@ -19,7 +19,6 @@ public record ChatResult(ChatResponse? Response, string? Error = null, int? Stat
 public class BackendData
 {
     public List<AppModelInfo>? AppModels { get; set; }
-    public int? ActiveModelCtxSize { get; set; }
 }
 
 public class AppModelInfo

@@ -70,7 +70,7 @@ public class Anthropic(string? apiKey) : IInferenceBackend
         }
 
         var result = await SendOnceAsync(httpClient, request, thinking, ct, stream);
-        if (result.Status == 400 && thinking?.Enabled != null && result.Error?.Contains("thinking", StringComparison.OrdinalIgnoreCase) == true)
+        if (result.Status == 400 && !result.ContextExceeded && thinking?.Enabled != null && result.Error?.Contains("thinking", StringComparison.OrdinalIgnoreCase) == true)
         {
             if (request.Model != null)
             {
@@ -165,7 +165,7 @@ public class Anthropic(string? apiKey) : IInferenceBackend
             }
             body["tools"] = tools;
         }
-        if (request.ToolChoice == "none")
+        if (request.ToolChoice == "none" && request.Tools is { Count: > 0 })
         {
             body["tool_choice"] = new JsonObject { ["type"] = "none" };
         }
@@ -207,10 +207,16 @@ public class Anthropic(string? apiKey) : IInferenceBackend
                     break;
                 case "thinking":
                     reasoning.Append((string?)block["thinking"]);
-                    thinkingBlocks.Add(JsonDocument.Parse(block.ToJsonString()).RootElement.Clone());
+                    using (var document = JsonDocument.Parse(block.ToJsonString()))
+                    {
+                        thinkingBlocks.Add(document.RootElement.Clone());
+                    }
                     break;
                 case "redacted_thinking":
-                    thinkingBlocks.Add(JsonDocument.Parse(block.ToJsonString()).RootElement.Clone());
+                    using (var document = JsonDocument.Parse(block.ToJsonString()))
+                    {
+                        thinkingBlocks.Add(document.RootElement.Clone());
+                    }
                     break;
                 case "tool_use":
                     toolCalls.Add(new ToolCall
@@ -230,16 +236,15 @@ public class Anthropic(string? apiKey) : IInferenceBackend
         }
 
         var usage = root["usage"];
-        int input = ((int?)usage?["input_tokens"] ?? 0) + ((int?)usage?["cache_read_input_tokens"] ?? 0) + ((int?)usage?["cache_creation_input_tokens"] ?? 0);
         return new ChatResponse
         {
             Id = (string?)root["id"],
             Model = (string?)root["model"],
-            Usage = new Usage
+            Usage = usage is null ? null : new Usage
             {
-                PromptTokens = input,
-                CompletionTokens = (int?)usage?["output_tokens"],
-                PromptTokensDetails = new PromptTokensDetails { CachedTokens = (int?)usage?["cache_read_input_tokens"] },
+                PromptTokens = ((int?)usage["input_tokens"] ?? 0) + ((int?)usage["cache_read_input_tokens"] ?? 0) + ((int?)usage["cache_creation_input_tokens"] ?? 0),
+                CompletionTokens = (int?)usage["output_tokens"],
+                PromptTokensDetails = new PromptTokensDetails { CachedTokens = (int?)usage["cache_read_input_tokens"] },
             },
             Choices =
             [

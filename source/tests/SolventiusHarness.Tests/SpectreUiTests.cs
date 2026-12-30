@@ -13,18 +13,19 @@ public class SpectreUiTests : IDisposable
 {
     private readonly TextReader _in = Console.In;
     private readonly StringWriter _output = new();
+    private readonly IAnsiConsole _console;
     private readonly SpectreUi _ui;
 
     public SpectreUiTests()
     {
-        var console = AnsiConsole.Create(new AnsiConsoleSettings
+        _console = AnsiConsole.Create(new AnsiConsoleSettings
         {
             Ansi = AnsiSupport.No,
             ColorSystem = ColorSystemSupport.NoColors,
             Out = new AnsiConsoleOutput(_output)
         });
-        console.Profile.Width = 120;
-        _ui = new SpectreUi(console);
+        _console.Profile.Width = 120;
+        _ui = new SpectreUi(_console);
     }
 
     public void Dispose()
@@ -387,5 +388,97 @@ public class SpectreUiTests : IDisposable
 
         Assert.Contains("Plan · qwen", text);
         Assert.DoesNotContain("think:", text);
+    }
+
+    [Fact]
+    public void ShowReport_escapes_brackets_and_controls_in_table_title()
+    {
+        var report = new Report("summary", [new ReportTable("Review [Batch 12]\e]52;c;abc\a", ["Description Column Header"], [["wide enough value for title"]], [])]);
+
+        _ui.ShowReport(report);
+
+        var output = _output.ToString();
+        Assert.Contains("Review [Batch 12]", output);
+        Assert.Contains("␛]52;", output);
+        Assert.DoesNotContain("\e]52;", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void MarkdownLite_link_does_not_span_earlier_brackets_and_supports_tilde_fences()
+    {
+        var blocks = MarkdownLite.Render("- [x] See [docs](https://example.com)\n\n~~~cs\nvar x = 1;\n~~~");
+        foreach (var block in blocks)
+        {
+            _console.Write(block);
+        }
+
+        var output = _output.ToString();
+        Assert.Contains("[x] See docs (https://example.com)", output);
+        Assert.Contains("var x = 1;", output);
+    }
+
+    [Fact]
+    public void FinishedReplyLength_matches_fence_length_and_closing_whitespace()
+    {
+        string text = "````md\n```cs\nint x = 1;\n```\n\nStill inside\n````\n\nAfter";
+
+        int done = SpectreUi.FinishedReplyLength(text);
+
+        Assert.Equal(text.IndexOf("After", StringComparison.Ordinal), done);
+    }
+
+    [Fact]
+    public void LiveRows_handles_non_positive_width_and_surrogate_pairs()
+    {
+        var zero = SpectreUi.LiveRows("hello", 0, 3);
+        Assert.NotEmpty(zero);
+
+        var emoji = SpectreUi.LiveRows("a😀b", 2, 10);
+        Assert.All(emoji, row => Assert.True(row.EnumerateRunes().All(r => r.Value != 0xFFFD)));
+    }
+
+    [Fact]
+    public void ToolViews_EditPanel_caps_lines_and_sanitizes_controls()
+    {
+        var oldText = string.Join("\n", Enumerable.Range(0, 200).Select(i => $"old {i} \e[31mred\e[0m \u202espoof"));
+        var newText = string.Join("\n", Enumerable.Range(0, 200).Select(i => $"new {i}"));
+        var args = System.Text.Json.JsonSerializer.Serialize(new { path = "a.txt", old_string = oldText, new_string = newText });
+
+        var view = ToolViews.TryBuild("edit_file", args);
+        Assert.NotNull(view);
+        _console.Write(view!);
+
+        var output = _output.ToString();
+        Assert.Contains("more lines", output);
+        Assert.Contains("␛[31m", output);
+        Assert.Contains("[U+202E]", output);
+    }
+
+    [Fact]
+    public void ToolViews_ResultSummary_counts_crlf_web_search_results()
+    {
+        var (text, _) = ToolViews.ResultSummary("web_search", "one\r\n\r\ntwo\r\n\r\nthree");
+
+        Assert.Equal("3 results", text);
+    }
+
+    [Fact]
+    public void SyntaxHighlighter_yaml_long_hyphens_do_not_stall()
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var lines = SyntaxHighlighter.HighlightLines(new string('-', 2000), "yaml");
+        sw.Stop();
+
+        Assert.Single(lines);
+        Assert.True(sw.Elapsed < TimeSpan.FromMilliseconds(500));
+    }
+
+    [Fact]
+    public void ShowImage_handles_relative_or_invalid_path_without_throwing()
+    {
+        _ui.ShowImage("img.png", "relative/img.png");
+        _ui.ShowImage("bad", "bad\0path");
+
+        Assert.Contains("relative/img.png", _output.ToString());
     }
 }

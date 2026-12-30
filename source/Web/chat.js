@@ -78,9 +78,53 @@ function reportView(blocks) {
 
 let liveReply = null;
 
+function splitLivePrefix(text) {
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  let fence = null, safeLine = -1;
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (!fence) {
+      const m = trimmed.match(/^(`{3,}|~{3,})/);
+      if (m) { fence = { ch: m[1][0], len: m[1].length }; continue; }
+      if (trimmed === "" && i + 1 < lines.length && !/^\s{2,}\S/.test(lines[i + 1])) safeLine = i;
+    } else if (trimmed.length >= fence.len && [...trimmed].every(c => c === fence.ch)) {
+      fence = null;
+    }
+  }
+  if (safeLine < 0) return ["", text];
+  return [lines.slice(0, safeLine).join("\n"), lines.slice(safeLine + 1).join("\n")];
+}
+
 function showLiveReply(text) {
-  if (!liveReply || !liveReply.isConnected) { liveReply = el("div", "reply live"); add(liveReply); }
-  liveReply.innerHTML = markdown(text || "");
+  const value = text || "";
+  const stick = nearBottom();
+  if (!liveReply || !liveReply.isConnected) {
+    liveReply = el("div", "reply live");
+    liveReply._text = null;
+    liveReply._frozen = "";
+    liveReply._frozenBox = el("div");
+    liveReply._tailBox = el("div");
+    liveReply.append(liveReply._frozenBox, liveReply._tailBox);
+    add(liveReply);
+  }
+  if (value === liveReply._text) return;
+  liveReply._text = value;
+  const [prefix, tail] = splitLivePrefix(value);
+  if (prefix && prefix.startsWith(liveReply._frozen)) {
+    const added = prefix.slice(liveReply._frozen.length).replace(/^\n+/, "");
+    if (added) {
+      const chunk = el("div");
+      chunk.innerHTML = markdown(added);
+      liveReply._frozenBox.appendChild(chunk);
+    }
+    liveReply._frozen = prefix;
+    liveReply._tailBox.innerHTML = tail ? markdown(tail) : "";
+  } else {
+    liveReply._frozen = "";
+    liveReply._frozenBox.replaceChildren();
+    liveReply._tailBox.innerHTML = markdown(value);
+  }
+  if (stick) log.scrollTop = log.scrollHeight;
 }
 
 function dropLiveReply() {
@@ -95,7 +139,22 @@ function stopLiveReply(text) {
   liveReply = null;
 }
 
-const endsLiveReply = new Set(["reply", "tool_call", "error", "stats", "context_cleared", "user"]);
+const endsLiveReply = new Set(["reply", "tool_call", "error", "stats", "context_cleared", "user", "idle", "ended"]);
+
+function resetChatState() {
+  closeBtw(false);
+  dropLiveReply();
+  log.replaceChildren();
+  pendingTools.length = 0;
+  confirms.clear();
+  secrets.clear();
+  choices.clear();
+  if (typeof clearSentImages === "function") clearSentImages();
+  $("ctx").textContent = "";
+  $("ctx").className = "";
+  $("lastStats").textContent = "";
+  questionMark();
+}
 
 function render(e) {
   if (endsLiveReply.has(e.type)) dropLiveReply();
@@ -137,6 +196,7 @@ function render(e) {
       break;
     }
     case "tool_result": {
+      const stick = nearBottom();
       const i = pendingTools.findIndex(d => d._name === e.name);
       const d = i >= 0 ? pendingTools.splice(i, 1)[0] : add(el("details", "tool"));
       if (!d._res) { const s = el("summary"); s.append(el("span", "dot", "●"), el("span", "line", e.name)); d.appendChild(s); d._res = el("span", "res"); s.appendChild(d._res); }
@@ -147,10 +207,11 @@ function render(e) {
       if (failed) d._res.classList.add("err");
       d.appendChild(el("pre", "", e.result));
       if (e.expanded) d.open = true;
+      if (stick) log.scrollTop = log.scrollHeight;
       break;
     }
     case "ended": showEnded(); break;
-    case "context_cleared": closeBtw(false); log.replaceChildren(); pendingTools.length = 0; confirms.clear(); secrets.clear(); choices.clear(); questionMark(); refreshAgentLogs(); break;
+    case "context_cleared": resetChatState(); refreshAgentLogs(); break;
     case "info": add(el("div", "sys", e.text)); break;
     case "image": add(imageView(e.path)); break;
     case "report": add(reportView(e.blocks || [])); break;
@@ -172,7 +233,17 @@ function render(e) {
       if (box) { box._options.replaceChildren(el("div", "answer yes", "└ " + e.answer)); box._tip.remove(); box.classList.remove("waiting", "fresh"); choices.delete(e.id); questionMark(); }
       break;
     }
-    case "idle": setBusy(null); pendingTools.length = 0; loadState(); reloadSettingsAfterCommand(); break;
+    case "idle":
+      setBusy(null);
+      for (const d of pendingTools) {
+        d.classList.remove("running");
+        if (!d.classList.contains("failed")) d.classList.add("done");
+        if (d._res && d._res.textContent === "running…") d._res.textContent = "";
+      }
+      pendingTools.length = 0;
+      loadState();
+      reloadSettingsAfterCommand();
+      break;
     case "context": {
       const c = $("ctx");
       c.textContent = e.text;
@@ -215,7 +286,14 @@ function render(e) {
       field.spellcheck = false;
       const send = el("button", "primary", "Send"), skip = el("button", "", "Skip");
       send.type = skip.type = "button";
-      const submit = text => { field.value = ""; field.disabled = send.disabled = skip.disabled = true; post("secret", { id: e.id, text }); };
+      const submit = async text => {
+        field.value = "";
+        field.disabled = send.disabled = skip.disabled = true;
+        if (!(await post("secret", { id: e.id, text }))) {
+          field.disabled = send.disabled = skip.disabled = false;
+          field.focus();
+        }
+      };
       send.onclick = () => submit(field.value);
       skip.onclick = () => submit("");
       field.onkeydown = k => { if (k.key === "Enter") { k.preventDefault(); submit(field.value); } };
@@ -245,7 +323,11 @@ function choiceBox(e) {
   box.appendChild(el("div", "kind", "❓ Question for you"));
   box.appendChild(el("div", "q", e.question));
   const options = el("div", "options");
-  const reply = text => post("input", { text });
+  const setDisabled = on => options.querySelectorAll("button, input").forEach(x => { x.disabled = on; });
+  const reply = async text => {
+    setDisabled(true);
+    if (!(await post("input", { text }))) setDisabled(false);
+  };
   if (e.multi) {
     const boxes = e.options.map((o, i) => {
       const label = el("label");

@@ -14,6 +14,7 @@ internal sealed class OpenAiStream(IChatStream? sink) : IStreamAssembler
     private readonly StringBuilder _content = new();
     private readonly StringBuilder _reasoning = new();
     private readonly SortedDictionary<int, CallBuild> _calls = [];
+    private readonly Dictionary<int, int> _activeSlot = [];
     private readonly Dictionary<string, JsonElement> _extra = [];
     private bool _sawChoice;
     private bool _sawContent;
@@ -63,17 +64,29 @@ internal sealed class OpenAiStream(IChatStream? sink) : IStreamAssembler
             return false;
         }
 
-        _id ??= (string?)chunk["id"];
-        _model ??= (string?)chunk["model"];
+        _id ??= Text(chunk["id"]);
+        _model ??= Text(chunk["model"]);
         _created ??= Number(chunk["created"]);
-        _fingerprint ??= (string?)chunk["system_fingerprint"];
+        _fingerprint ??= Text(chunk["system_fingerprint"]);
         if (chunk["usage"] is JsonObject usage)
         {
-            _usage = usage.Deserialize(Json.Api.Usage);
+            try
+            {
+                _usage = usage.Deserialize(Json.Api.Usage);
+            }
+            catch (JsonException)
+            {
+            }
         }
         if (chunk["timings"] is JsonObject timings)
         {
-            _timings = timings.Deserialize(Json.Api.Timings);
+            try
+            {
+                _timings = timings.Deserialize(Json.Api.Timings);
+            }
+            catch (JsonException)
+            {
+            }
         }
 
         foreach (var choice in chunk["choices"] as JsonArray ?? [])
@@ -83,7 +96,7 @@ internal sealed class OpenAiStream(IChatStream? sink) : IStreamAssembler
                 continue;
             }
             _sawChoice = true;
-            if ((string?)choice["finish_reason"] is { } finish)
+            if (Text(choice["finish_reason"]) is { } finish)
             {
                 _finishReason = finish;
             }
@@ -101,7 +114,7 @@ internal sealed class OpenAiStream(IChatStream? sink) : IStreamAssembler
 
     private void AddDelta(JsonObject delta)
     {
-        string? reasoning = Text(delta["reasoning_content"]) ?? Text(delta["reasoning"]);
+        string? reasoning = NonEmpty(Text(delta["reasoning_content"])) ?? NonEmpty(Text(delta["reasoning"]));
         if (!string.IsNullOrEmpty(reasoning))
         {
             _reasoning.Append(reasoning);
@@ -134,8 +147,8 @@ internal sealed class OpenAiStream(IChatStream? sink) : IStreamAssembler
 
     private void AddCall(JsonObject part)
     {
-        string? id = (string?)part["id"];
-        int index = (int?)Number(part["index"]) ?? NewIndex(id);
+        string? id = Text(part["id"]);
+        int index = ResolveIndex((int?)Number(part["index"]), id);
         if (!_calls.TryGetValue(index, out var build))
         {
             build = new CallBuild();
@@ -146,10 +159,10 @@ internal sealed class OpenAiStream(IChatStream? sink) : IStreamAssembler
         {
             build.Id = id;
         }
-        build.Type ??= (string?)part["type"];
+        build.Type ??= Text(part["type"]);
         if (part["function"] is JsonObject function)
         {
-            if ((string?)function["name"] is { Length: > 0 } name)
+            if (Text(function["name"]) is { Length: > 0 } name)
             {
                 build.Name = build.Name == null || build.Name == name ? name : build.Name + name;
             }
@@ -176,17 +189,55 @@ internal sealed class OpenAiStream(IChatStream? sink) : IStreamAssembler
         }
     }
 
-    private int NewIndex(string? id)
+    private int ResolveIndex(int? rawIndex, string? id)
     {
+        if (!string.IsNullOrEmpty(id))
+        {
+            foreach (var (key, call) in _calls)
+            {
+                if (call.Id == id)
+                {
+                    if (rawIndex is { } incoming)
+                    {
+                        _activeSlot[incoming] = key;
+                    }
+                    return key;
+                }
+            }
+        }
+
+        if (rawIndex is { } slot)
+        {
+            if (_activeSlot.TryGetValue(slot, out int mapped) && _calls.TryGetValue(mapped, out var existing))
+            {
+                if (!string.IsNullOrEmpty(id) && !string.IsNullOrEmpty(existing.Id) && existing.Id != id)
+                {
+                    int next = _calls.Keys.Max() + 1;
+                    _activeSlot[slot] = next;
+                    return next;
+                }
+                return mapped;
+            }
+
+            int key = _calls.ContainsKey(slot) ? _calls.Keys.Max() + 1 : slot;
+            _activeSlot[slot] = key;
+            return key;
+        }
+
         if (_lastIndex < 0)
         {
             return 0;
         }
-        if (!string.IsNullOrEmpty(id) && _calls.Values.All(c => c.Id != id))
+        if (!string.IsNullOrEmpty(id))
         {
             return _calls.Keys.Max() + 1;
         }
         return _lastIndex;
+    }
+
+    private static string? NonEmpty(string? value)
+    {
+        return string.IsNullOrEmpty(value) ? null : value;
     }
 
     public ChatResponse? Finish()

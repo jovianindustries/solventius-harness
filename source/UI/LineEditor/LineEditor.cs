@@ -41,6 +41,7 @@ public sealed class LineEditor : IDisposable
     private string _confirmTyped = "";
     private bool _interruptRequested;
     private bool _readingClipboard;
+    private bool _attachingPaste;
     private string? _busy;
     private TimeSpan _busySince;
     private int _frame;
@@ -133,12 +134,15 @@ public sealed class LineEditor : IDisposable
         {
             _started = true;
             _seenWidth = _paintedWidth = _terminal.Width;
+            if (readKeys)
+            {
+                Write("\e[?2004h");
+            }
             Draw();
         }
         _timer = new Timer(_ => Tick(), null, 100, 100);
         if (readKeys)
         {
-            Write("\e[?2004h");
             _reader = new Thread(ReadKeys) { IsBackground = true, Name = "line-editor-keys" };
             _reader.Start();
         }
@@ -153,6 +157,7 @@ public sealed class LineEditor : IDisposable
 
     public void Dispose()
     {
+        _stopReading = true;
         _timer?.Dispose();
         lock (_sync)
         {
@@ -160,6 +165,16 @@ public sealed class LineEditor : IDisposable
             {
                 Write(EraseSequence() + (_reader is null ? "" : "\e[?2004l"));
                 _started = false;
+            }
+        }
+        if (_terminal is ConsoleTerminal)
+        {
+            try
+            {
+                Console.TreatControlCAsInput = false;
+            }
+            catch (IOException)
+            {
             }
         }
     }
@@ -173,13 +188,15 @@ public sealed class LineEditor : IDisposable
             {
                 var next = _queued[0];
                 _queued.RemoveAt(0);
+                var expanded = _files.Expand(next);
+                PruneAttachments();
                 Draw();
-                return Task.FromResult<string?>(_files.Expand(next));
+                return Task.FromResult<string?>(expanded);
             }
 
             var read = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
             _read = read;
-            ct.Register(() =>
+            var reg = ct.Register(() =>
             {
                 lock (_sync)
                 {
@@ -190,6 +207,7 @@ public sealed class LineEditor : IDisposable
                 }
                 read.TrySetCanceled(ct);
             });
+            _ = read.Task.ContinueWith(_ => reg.Dispose(), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
             Draw();
             return read.Task;
         }
@@ -264,6 +282,7 @@ public sealed class LineEditor : IDisposable
             }
             if (taken.Count > 0)
             {
+                PruneAttachments();
                 Draw();
             }
             return taken;
@@ -289,7 +308,7 @@ public sealed class LineEditor : IDisposable
             var answer = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
             _read = answer;
             _answer = answer;
-            ct.Register(() =>
+            var reg = ct.Register(() =>
             {
                 lock (_sync)
                 {
@@ -297,9 +316,21 @@ public sealed class LineEditor : IDisposable
                     {
                         _read = null;
                     }
+                    if (_answer == answer)
+                    {
+                        _answer = null;
+                    }
+                    if (secret)
+                    {
+                        _secret = false;
+                        _buffer.Clear();
+                        _buffer.ClearUndo();
+                        Draw();
+                    }
                 }
                 answer.TrySetCanceled(ct);
             });
+            _ = answer.Task.ContinueWith(_ => reg.Dispose(), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
             Draw();
             return answer.Task;
         }
@@ -312,7 +343,7 @@ public sealed class LineEditor : IDisposable
             var done = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
             _choice = new ChoiceModel { Question = question, Options = options, Multi = multi, Color = color };
             _choiceDone = done;
-            ct.Register(() =>
+            var reg = ct.Register(() =>
             {
                 lock (_sync)
                 {
@@ -325,10 +356,15 @@ public sealed class LineEditor : IDisposable
                     {
                         _read = null;
                     }
+                    if (_answer == done)
+                    {
+                        _answer = null;
+                    }
                     Draw();
                 }
                 done.TrySetCanceled(ct);
             });
+            _ = done.Task.ContinueWith(_ => reg.Dispose(), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
             Draw();
             return done.Task;
         }
@@ -362,6 +398,22 @@ public sealed class LineEditor : IDisposable
     {
         lock (_sync)
         {
+            if (Masked)
+            {
+                if (_secret && Answering)
+                {
+                    var answer = _read!;
+                    _read = null;
+                    _answer = null;
+                    _secret = false;
+                    _afterSecret = true;
+                    _buffer.Clear();
+                    _buffer.ClearUndo();
+                    answer.TrySetResult(text.Trim());
+                    Draw();
+                }
+                return;
+            }
             _history.Add(text.Length <= MaxInjectedHistoryChars ? text : "");
             if (_choiceDone is not null)
             {
@@ -513,13 +565,26 @@ public sealed class LineEditor : IDisposable
 
     public void HandleKey(ConsoleKeyInfo key, bool pasting = false)
     {
+        (int Start, int End, string Slice, IReadOnlyList<string> Paths)? pendingPaste = null;
+        if (!pasting)
+        {
+            lock (_sync)
+            {
+                pendingPaste = TakePendingPasteLocked();
+            }
+        }
+        if (pendingPaste is { } job)
+        {
+            var loaded = LoadPasteFiles(job.Paths);
+            lock (_sync)
+            {
+                ApplyPasteLocked(job.Start, job.End, job.Slice, loaded);
+            }
+        }
+
         bool interrupt;
         lock (_sync)
         {
-            if (!pasting && _pasteStart is not null)
-            {
-                AttachPaste();
-            }
             if (pasting && !_pasted && _confirm is null && _choice is null && _search is null)
             {
                 _pasteStart = _buffer.Cursor;
@@ -590,6 +655,7 @@ public sealed class LineEditor : IDisposable
 
     private void Redraw()
     {
+        (int Start, int End, string Slice, IReadOnlyList<string> Paths)? pendingPaste = null;
         lock (_sync)
         {
             if (!_started)
@@ -606,12 +672,40 @@ public sealed class LineEditor : IDisposable
             {
                 _frame++;
             }
-            var attached = _pasteStart is not null && _clock.Elapsed - _lastKey > PasteSettle && AttachPaste();
-            if (_busy is not null || AgentsRunning || hintExpired || attached || _terminal.Width != _drawnWidth)
+            if (!_attachingPaste && _pasteStart is not null && _clock.Elapsed - _lastKey > PasteSettle)
+            {
+                pendingPaste = TakePendingPasteLocked();
+                if (pendingPaste is not null)
+                {
+                    _attachingPaste = true;
+                }
+            }
+            if (_busy is not null || AgentsRunning || hintExpired || _terminal.Width != _drawnWidth)
             {
                 Draw();
             }
             CheckResize();
+        }
+        if (pendingPaste is { } job)
+        {
+            try
+            {
+                var loaded = LoadPasteFiles(job.Paths);
+                lock (_sync)
+                {
+                    if (_started && ApplyPasteLocked(job.Start, job.End, job.Slice, loaded))
+                    {
+                        Draw();
+                    }
+                }
+            }
+            finally
+            {
+                lock (_sync)
+                {
+                    _attachingPaste = false;
+                }
+            }
         }
     }
 
@@ -949,31 +1043,68 @@ public sealed class LineEditor : IDisposable
         }
     }
 
-    private bool AttachPaste()
+    private (int Start, int End, string Slice, IReadOnlyList<string> Paths)? TakePendingPasteLocked()
     {
-        var start = _pasteStart!.Value;
+        if (_pasteStart is not { } start)
+        {
+            return null;
+        }
         _pasteStart = null;
-        if (start > _buffer.Cursor || FileAttachments.PathsIn(_buffer.Text[start.._buffer.Cursor]) is not { } paths)
+        int end = _buffer.Cursor;
+        if (start > end || end > _buffer.Length)
+        {
+            return null;
+        }
+        string slice = _buffer.Text[start..end];
+        if (FileAttachments.PathsIn(slice) is not { } paths)
+        {
+            return null;
+        }
+        return (start, end, slice, paths);
+    }
+
+    private (List<(string Path, string Text)>? Files, string? Error) LoadPasteFiles(IReadOnlyList<string> paths)
+    {
+        var loaded = new List<(string Path, string Text)>(paths.Count);
+        foreach (var path in paths)
+        {
+            var (text, error) = _files.ReadIfAllowed(path);
+            if (text is null)
+            {
+                return (null, error);
+            }
+            loaded.Add((path, text));
+        }
+        return (loaded, null);
+    }
+
+    private bool ApplyPasteLocked(int start, int end, string slice, (List<(string Path, string Text)>? Files, string? Error) result)
+    {
+        if (result.Files is null)
+        {
+            _hint = result.Error;
+            _hintUntil = _clock.Elapsed + HintTime;
+            return true;
+        }
+        string current = _buffer.Text;
+        if (start < 0 || end > current.Length || !current.AsSpan(start, end - start).SequenceEqual(slice))
         {
             return false;
         }
-
-        var tokens = new List<string>();
-        foreach (var path in paths)
+        var tokens = new List<string>(result.Files.Count);
+        foreach (var (path, text) in result.Files)
         {
-            var (token, error) = _files.Add(path);
-            if (token is null)
-            {
-                _hint = error;
-                _hintUntil = _clock.Elapsed + HintTime;
-                return true;
-            }
-            tokens.Add(token);
+            tokens.Add(_files.Register(path, text));
         }
-        _buffer.Replace(start, string.Join(" ", tokens) + " ");
+        _buffer.ReplaceRange(start, end, string.Join(" ", tokens) + " ");
         _hint = $"📎 {tokens.Count} {(tokens.Count == 1 ? "file" : "files")} attached";
         _hintUntil = _clock.Elapsed + HintTime;
         return true;
+    }
+
+    private void PruneAttachments()
+    {
+        _files.Prune(_queued.Append(_buffer.Text));
     }
 
     private void Submit()
@@ -993,12 +1124,16 @@ public sealed class LineEditor : IDisposable
         {
             var answer = _read!;
             _read = null;
+            _answer = null;
             _secret = false;
             _afterSecret = true;
             answer.TrySetResult(text.Trim());
             return;
         }
-        _history.Add(text);
+        if (text.Length <= MaxInjectedHistoryChars)
+        {
+            _history.Add(text);
+        }
         if (!string.IsNullOrWhiteSpace(text))
         {
             ClosePin();
@@ -1007,13 +1142,16 @@ public sealed class LineEditor : IDisposable
         if (_read is { } read)
         {
             _read = null;
-            read.TrySetResult(_files.Expand(text));
+            var expanded = _files.Expand(text);
+            PruneAttachments();
+            read.TrySetResult(expanded);
             return;
         }
         if (!string.IsNullOrWhiteSpace(text))
         {
             _queued.Add(text);
         }
+        PruneAttachments();
     }
 
     private void HandleConfirm(ConsoleKeyInfo key, EditorAction action)
@@ -1284,8 +1422,10 @@ public sealed class LineEditor : IDisposable
     {
         var read = _read!;
         _read = null;
+        _answer = null;
         _secret = false;
         _buffer.Clear();
+        _buffer.ClearUndo();
         Edited();
         read.TrySetResult("");
     }
@@ -1316,7 +1456,16 @@ public sealed class LineEditor : IDisposable
         _readingClipboard = true;
         Task.Run(() =>
         {
-            var (path, error) = PasteImage();
+            string? path = null;
+            string? error = null;
+            try
+            {
+                (path, error) = PasteImage();
+            }
+            catch (Exception e)
+            {
+                error = $"could not read the clipboard: {e.Message}";
+            }
             lock (_sync)
             {
                 _readingClipboard = false;
@@ -1382,7 +1531,7 @@ public sealed class LineEditor : IDisposable
 
         int width = _terminal.Width;
         var frame = FooterView.Render(Model(), width, _terminal.Height);
-        if (_drawn && _drawnFrame is not null && width == _drawnWidth && SameShape(_drawnFrame, frame))
+        if (_drawn && _drawnFrame is not null && width == _drawnWidth && width >= FooterView.MinWidth && SameShape(_drawnFrame, frame))
         {
             var patch = PatchSequence(_drawnFrame, frame);
             if (patch.Length > 0)
@@ -1476,7 +1625,9 @@ public sealed class LineEditor : IDisposable
 
     public static int RowsAboveCursor(FooterFrame frame, int drawnWidth, int width)
     {
-        if (width >= drawnWidth)
+        width = Math.Max(width, 1);
+        int effectiveDrawn = Math.Max(drawnWidth, FooterView.MinWidth);
+        if (width >= effectiveDrawn)
         {
             return frame.CursorRow;
         }

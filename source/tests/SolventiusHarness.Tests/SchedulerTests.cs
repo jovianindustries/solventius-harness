@@ -371,7 +371,7 @@ public class SchedulerLoopTests : IDisposable
         await Run(new FakeUi("any jobs?"));
 
         Assert.Equal(["read_file", "tool_search"], ToolNames(0));
-        Assert.Equal(["read_file", "cron", "tool_search"], ToolNames(1));
+        Assert.Equal(["read_file", "tool_search", "cron"], ToolNames(1));
         Assert.Equal("no cron jobs", (string?)_server.MessagesOf(2)[^1]!["content"]);
     }
 
@@ -412,6 +412,18 @@ public class SchedulerLoopTests : IDisposable
         Assert.Contains("schedule_wakeup", ToolNames(0));
         Assert.Equal("ok: loop stopped; nothing is scheduled", (string?)_server.MessagesOf(1)[^1]!["content"]);
         Assert.Null(_ws.Session.Scheduler.Loop);
+    }
+
+    [Fact]
+    public async Task Stopping_a_dynamic_loop_keeps_schedule_wakeup_in_the_tool_list_until_clear()
+    {
+        _server.CallTool("schedule_wakeup", new { stop = true }).Reply("stopped").Reply("after").Reply("fresh");
+
+        await Run(new FakeUi("/loop watch the logs", "next", "/clear", "after clear"));
+
+        Assert.Contains("schedule_wakeup", ToolNames(0));
+        Assert.Equal(ToolNames(0), ToolNames(2));
+        Assert.DoesNotContain("schedule_wakeup", ToolNames(3));
     }
 
     [Fact]

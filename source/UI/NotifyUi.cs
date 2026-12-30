@@ -208,7 +208,7 @@ public sealed class NotifyUi : IUserInterface
         _inner.ShowToolResult(name, result, view);
     }
 
-    public void ShowStats(Timings timings, int contextSize)
+    public void ShowStats(Timings? timings, int contextSize)
     {
         _inner.ShowStats(timings, contextSize);
     }

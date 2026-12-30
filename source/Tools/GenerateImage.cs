@@ -259,6 +259,8 @@ public partial class GenerateImage : ITool
         return (items, size, null);
     }
 
+    private const int MaxResponseBytes = 32 * 1024 * 1024;
+
     public static async Task<(byte[]? Bytes, string? Error)> RequestAsync(HttpClient client, string model, string prompt, string size, CancellationToken ct)
     {
         var body = new JsonObject
@@ -272,9 +274,16 @@ public partial class GenerateImage : ITool
         string text;
         try
         {
-            using var content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
-            using var response = await client.PostAsync(GenerationsPath, content, ct);
-            text = await response.Content.ReadAsStringAsync(ct);
+            using var request = new HttpRequestMessage(HttpMethod.Post, GenerationsPath)
+            {
+                Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json")
+            };
+            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+            if (await ReadLimitedStringAsync(response, MaxResponseBytes, ct) is not { } read)
+            {
+                return (null, $"error: the image server response is larger than {MaxResponseBytes / (1024 * 1024)} MB");
+            }
+            text = read;
             if (!response.IsSuccessStatusCode)
             {
                 return (null, $"error: the image server answered {(int)response.StatusCode}: {Short(text)}");
@@ -284,11 +293,32 @@ public partial class GenerateImage : ITool
         {
             return (null, "error: the image server did not answer in time. Raise request_timeout in settings.json if it needs longer.");
         }
-        catch (HttpRequestException e)
+        catch (Exception e) when (e is HttpRequestException or IOException)
         {
             return (null, $"error: the image request failed: {e.Message}");
         }
         return ParseResponse(text);
+    }
+
+    private static async Task<string?> ReadLimitedStringAsync(HttpResponseMessage response, int maxBytes, CancellationToken ct)
+    {
+        if (response.Content.Headers.ContentLength > maxBytes)
+        {
+            return null;
+        }
+        await using var stream = await response.Content.ReadAsStreamAsync(ct);
+        using var memory = new MemoryStream();
+        var buffer = new byte[81920];
+        int read;
+        while ((read = await stream.ReadAsync(buffer, ct)) > 0)
+        {
+            if (memory.Length + read > maxBytes)
+            {
+                return null;
+            }
+            memory.Write(buffer, 0, read);
+        }
+        return Encoding.UTF8.GetString(memory.GetBuffer(), 0, (int)memory.Length);
     }
 
     public static (byte[]? Bytes, string? Error) ParseResponse(string text)
@@ -338,14 +368,18 @@ public partial class GenerateImage : ITool
                 {
                     continue;
                 }
+                FileStream stream;
                 try
                 {
-                    using var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write);
-                    file.Write(bytes);
+                    stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write);
                 }
                 catch (IOException) when (File.Exists(path))
                 {
                     continue;
+                }
+                using (stream)
+                {
+                    stream.Write(bytes);
                 }
                 return $"{configFolder}/{ImagesFolder}/{name}";
             }

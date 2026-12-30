@@ -335,4 +335,59 @@ public class ClassifierTests
 
         Assert.Equal(0, Volatile.Read(ref calls));
     }
+
+    [Fact]
+    public async Task Second_model_on_same_local_backend_skips_and_warns_once_without_blocking_other_backends()
+    {
+        using var server = new FakeModelServer();
+        server.ModelsJson = """{"object":"list","data":[{"id":"big","object":"model","owned_by":"llama-swap","context_length":65536},{"id":"small","object":"model","owned_by":"llama-swap","context_length":8192}]}""";
+        var settings = new HarnessSettings
+        {
+            UserSettings = new UserSettings
+            {
+                Backends = [new Backends { Id = "local", Endpoint = server.Endpoint }],
+                ClassifierModel = "small"
+            }
+        };
+        var catalog = new Backend.ModelCatalog(settings);
+        Assert.Empty(await catalog.LoadAsync(TestContext.Current.CancellationToken));
+        var backend = catalog.Backends.Single();
+        var classifier = new Classifier(catalog, settings.UserSettings, new SessionUsage(), new Logger.Logger());
+
+        Assert.Null(classifier.SecondModel("big", backend.HttpClient, backend.Inference));
+        Assert.Contains("shares backend", classifier.TakeWarning());
+        Assert.Null(classifier.SecondModel("big", backend.HttpClient, backend.Inference));
+        Assert.Null(classifier.TakeWarning());
+
+        using var otherHttp = new HttpClient { BaseAddress = new Uri("http://127.0.0.1:9999/") };
+        var allowed = classifier.SecondModel("other-model", otherHttp, new Backend.LlamaSwap());
+        Assert.NotNull(allowed);
+        Assert.Equal("small", allowed.Model);
+    }
+
+    [Fact]
+    public async Task Second_model_on_same_local_backend_runs_when_concurrent_models_is_true()
+    {
+        using var server = new FakeModelServer();
+        server.ModelsJson = """{"object":"list","data":[{"id":"big","object":"model","owned_by":"llama-swap","context_length":65536},{"id":"small","object":"model","owned_by":"llama-swap","context_length":8192}]}""";
+        var settings = new HarnessSettings
+        {
+            UserSettings = new UserSettings
+            {
+                Backends = [new Backends { Id = "local", Endpoint = server.Endpoint, ConcurrentModels = true }],
+                ClassifierModel = "small"
+            }
+        };
+        var catalog = new Backend.ModelCatalog(settings);
+        Assert.Empty(await catalog.LoadAsync(TestContext.Current.CancellationToken));
+        var backend = catalog.Backends.Single();
+        var classifier = new Classifier(catalog, settings.UserSettings, new SessionUsage(), new Logger.Logger());
+
+        var target = classifier.SecondModel("big", backend.HttpClient, backend.Inference);
+
+        Assert.NotNull(target);
+        Assert.Equal("small", target.Model);
+        Assert.True(target.AllowConcurrent);
+        Assert.Null(classifier.TakeWarning());
+    }
 }

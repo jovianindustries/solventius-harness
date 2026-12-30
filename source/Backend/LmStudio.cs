@@ -47,6 +47,7 @@ public class LmStudio : IInferenceBackend
     private static readonly string[] Switches = ["off", "on"];
 
     public BackendType Type { get; } = BackendType.LmStudio;
+    public string? ModelListError { get; private set; }
 
     public async Task<int?> GetCtxSizeAsync(HttpClient httpClient, string id, CancellationToken ct)
     {
@@ -63,7 +64,8 @@ public class LmStudio : IInferenceBackend
 
     public async Task<List<AppModelInfo>> GetAppModelInfoListAsync(HttpClient httpClient, CancellationToken ct)
     {
-        var list = await GetModelsAsync(httpClient, ct);
+        ModelListError = null;
+        var list = await GetModelsAsync(httpClient, ct, error => ModelListError = error);
         return list?.Models?
             .Where(m => !string.IsNullOrEmpty(m.Key) && m.Type == "llm")
             .Select(ToAppModelInfo)
@@ -77,9 +79,9 @@ public class LmStudio : IInferenceBackend
         return OpenAiChat.SendAsync(httpClient, OpenAiChat.LocalPath, request, ct, null, stream);
     }
 
-    internal static Task<LmStudioModelList?> GetModelsAsync(HttpClient httpClient, CancellationToken ct)
+    internal static Task<LmStudioModelList?> GetModelsAsync(HttpClient httpClient, CancellationToken ct, Action<string>? onError = null)
     {
-        return BackendHttp.GetJsonAsync(httpClient, ModelsPath, Json.Api.LmStudioModelList, ct);
+        return BackendHttp.GetJsonAsync(httpClient, ModelsPath, Json.Api.LmStudioModelList, ct, onError: onError);
     }
 
     private static AppModelInfo ToAppModelInfo(LmStudioModel model)

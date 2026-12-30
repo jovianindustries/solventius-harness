@@ -98,8 +98,8 @@ namespace SolventiusHarness.UI
             }
             if (_lastTimings != null)
             {
-                parts.Add($"prompt {_lastTimings.PromptN}");
-                parts.Add($"cached {_lastTimings.CacheN}");
+                parts.Add($"prompt {_lastTimings.PromptN ?? 0}");
+                parts.Add($"cached {_lastTimings.CacheN ?? 0}");
                 var (text, percent) = Context(_lastTimings, _contextSize);
                 parts.Add(context(text, percent));
             }

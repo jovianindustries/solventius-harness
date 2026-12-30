@@ -47,7 +47,7 @@ public static class SseReader
             }
             if (field == "event")
             {
-                name = value;
+                name = value.Length > 0 ? value : null;
                 continue;
             }
             if (field != "data")

@@ -27,7 +27,7 @@ public class SearchProvider_Forget : ISearchProvider
         {
             return $"error: search failed: {response?.Status}";
         }
-        var results = response.Web ?? [];
+        var results = response.Web?.Where(r => r != null).ToList() ?? [];
         if (results.Count == 0)
         {
             return "no results";

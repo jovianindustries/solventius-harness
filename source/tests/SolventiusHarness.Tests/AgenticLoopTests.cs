@@ -53,7 +53,8 @@ public class AgenticLoopTests : IDisposable
         {
             tools.Add(new Memory());
         }
-        var loop = new AgenticLoop(settings, _ws.Session, tools, ui, new Logger.Logger(), new CommandHandler(settings, _ws.Session));
+        var handler = new CommandHandler(settings, _ws.Session) { BuiltInToolNames = () => [.. tools.Select(t => t.Name)] };
+        var loop = new AgenticLoop(settings, _ws.Session, tools, ui, new Logger.Logger(), handler);
 
         var error = await loop.ExecuteLoop(TestContext.Current.CancellationToken);
 
@@ -1617,7 +1618,8 @@ public class AgenticLoopTests : IDisposable
         };
         var ui = new FakeUi("one", "two", "three");
         List<ITool> tools = [new ReadFile()];
-        var loop = new AgenticLoop(settings, _ws.Session, tools, ui, new Logger.Logger(), new CommandHandler(settings, _ws.Session));
+        var handler = new CommandHandler(settings, _ws.Session) { BuiltInToolNames = () => [.. tools.Select(t => t.Name)] };
+        var loop = new AgenticLoop(settings, _ws.Session, tools, ui, new Logger.Logger(), handler);
 
         Assert.Equal("", await loop.ExecuteLoop(TestContext.Current.CancellationToken));
 
@@ -2641,15 +2643,222 @@ public class AgenticLoopTests : IDisposable
     }
 
     [Fact]
-    public async Task Switching_into_and_out_of_restricted_mode_rebuilds_the_tool_list()
+    public async Task Switching_into_restricted_mode_mid_session_keeps_tool_list_stable_and_refuses_shell()
     {
-        _server.Reply("one").Reply("two").Reply("three");
+        _server.Reply("one").CallTool("run_shell", new { command = "echo LEAK" }).Reply("two").Reply("three");
 
-        await Run(new FakeUi("a", "/session-mode restricted", "b", "/session-mode auto", "c"), mode: SessionMode.Auto);
+        var ui = await Run(new FakeUi("a", "/session-mode restricted", "b", "/session-mode auto", "c"), mode: SessionMode.Auto);
+
+        Assert.Equal(RequestToolNames(0), RequestToolNames(1));
+        Assert.Equal(RequestToolNames(0), RequestToolNames(3));
+        var result = Assert.Single(ui.ToolResults);
+        Assert.StartsWith("error: unknown tool 'run_shell'", result.Result);
+        Assert.DoesNotContain("LEAK", result.Result);
+    }
+
+    [Fact]
+    public async Task Tools_off_mid_session_keeps_tool_list_stable_and_refuses_disabled_tool()
+    {
+        _server.Reply("one").CallTool("run_shell", new { command = "echo LEAK" }).Reply("two");
+
+        var ui = await Run(new FakeUi("a", "/tools off run_shell", "b"), mode: SessionMode.Auto);
+
+        Assert.Equal(RequestToolNames(0), RequestToolNames(1));
+        Assert.Contains("[harness] Disabled tools for this workspace: run_shell", (string?)_server.MessagesOf(1)[^1]!["content"]);
+        var result = Assert.Single(ui.ToolResults);
+        Assert.StartsWith("error: unknown tool 'run_shell'", result.Result);
+    }
+
+    [Fact]
+    public async Task Model_set_mid_session_keeps_system_prompt_and_tools_frozen()
+    {
+        _server.Reply("one").Reply("two");
+        _ws.Write("AGENTS.md", "rule v1");
+
+        var ui = new FakeUi("a", "/model set max_tokens=2048", "b");
+        ui.BeforeInput = text =>
+        {
+            if (text == "/model set max_tokens=2048")
+            {
+                _ws.Write("AGENTS.md", "rule v2");
+            }
+        };
+        await Run(ui, mode: SessionMode.Auto);
+
+        Assert.Equal((string?)_server.MessagesOf(0)[0]!["content"], (string?)_server.MessagesOf(1)[0]!["content"]);
+        Assert.Equal(RequestToolNames(0), RequestToolNames(1));
+    }
+
+    [Fact]
+    public async Task Local_btw_and_title_requests_omit_tool_choice_none()
+    {
+        _server.ModelsJson = """{"object":"list","data":[{"id":"local-m","object":"model","owned_by":"llama-swap","context_length":65536}]}""";
+        _server.Reply("hello").Reply("Short Title").Reply("side answer");
+        var settings = new HarnessSettings
+        {
+            UserSettings = new UserSettings
+            {
+                Backends = [new Backends { Id = "local", Endpoint = _server.Endpoint }],
+                SystemPrompt = "You are a test.",
+                RequestTimeout = 30,
+                SaveSessions = true
+            },
+            AppState = new AppState { ActiveModel = "local-m" }
+        };
+        var catalog = new ModelCatalog(settings);
+        Assert.Empty(await catalog.LoadAsync(TestContext.Current.CancellationToken));
+        _ws.Session.History = new SessionStore(_ws.PathOf(".solv/history"));
+        var ui = new FakeUi("hi", "/btw what is up?");
+        var loop = new AgenticLoop(settings, _ws.Session, [new ReadFile(), new RunShell()], ui, new Logger.Logger(), new CommandHandler(settings, _ws.Session, catalog), catalog);
+
+        Assert.Equal("", await loop.ExecuteLoop(TestContext.Current.CancellationToken));
+        if (loop.TitleTask is { } title)
+        {
+            await title;
+        }
+
+        Assert.Equal(3, _server.Requests.Count);
+        Assert.All(_server.Requests, req => Assert.Null(req["tool_choice"]));
+    }
+
+    [Fact]
+    public async Task Local_same_model_classifier_is_skipped_and_asks_instead()
+    {
+        _server.ModelsJson = """{"object":"list","data":[{"id":"local-m","object":"model","owned_by":"llama-swap","context_length":65536}]}""";
+        _server.CallTool("run_shell", new { command = CreateMarkerCommand }).Reply("ok");
+        var settings = new HarnessSettings
+        {
+            UserSettings = new UserSettings
+            {
+                Backends = [new Backends { Id = "local", Endpoint = _server.Endpoint }],
+                SystemPrompt = "You are a test.",
+                RequestTimeout = 30
+            },
+            AppState = new AppState { ActiveModel = "local-m" }
+        };
+        var catalog = new ModelCatalog(settings);
+        Assert.Empty(await catalog.LoadAsync(TestContext.Current.CancellationToken));
+        _ws.Session.SetSessionMode(SessionMode.Auto);
+        var ui = new FakeUi("make marker") { ConfirmAnswer = false };
+        var loop = new AgenticLoop(settings, _ws.Session, [new ReadFile(), new RunShell()], ui, new Logger.Logger(), new CommandHandler(settings, _ws.Session, catalog), catalog);
+
+        Assert.Equal("", await loop.ExecuteLoop(TestContext.Current.CancellationToken));
+
+        Assert.Single(ui.Confirms);
+        Assert.Equal(2, _server.Requests.Count);
+        Assert.DoesNotContain(_server.Requests, r => r["tools"] == null);
+        Assert.Contains(ui.Warnings, w => w.Contains("Skipped same-model shell classifier"));
+    }
+
+    [Fact]
+    public async Task Vision_off_stripping_earlier_images_notifies_about_cache_rebuild()
+    {
+        string png = _ws.PathOf("pic.png");
+        File.WriteAllBytes(png, Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="));
+        _server.Reply("saw it").Reply("text only");
+
+        var ui = await Run(new FakeUi($"look at {png}", "/model set vision=false", "describe again"), mode: SessionMode.Auto);
+
+        Assert.Contains(ui.Infos, i => i.Contains("vision is off") && i.Contains("no prompt cache"));
+    }
+
+    [Fact]
+    public async Task Local_model_set_mid_session_does_not_rearm_load_pending_or_rewrite_system_prompt()
+    {
+        _server.ModelsJson = """{"object":"list","data":[{"id":"local-m","object":"model","owned_by":"llama-swap"}]}""";
+        _server.Reply("hi").Reply("one").Reply("two");
+        _ws.Write("AGENTS.md", "rule v1");
+        var settings = new HarnessSettings
+        {
+            UserSettings = new UserSettings
+            {
+                Backends = [new Backends { Id = "local", Endpoint = _server.Endpoint }],
+                UserModels = [new ModelConfig { Id = "local-m", ContextSize = 65536 }],
+                SystemPrompt = "You are a test.",
+                RequestTimeout = 30
+            },
+            AppState = new AppState { ActiveModel = "local-m" }
+        };
+        var catalog = new ModelCatalog(settings);
+        Assert.Empty(await catalog.LoadAsync(TestContext.Current.CancellationToken));
+        var ui = new FakeUi("a", "/model set max_tokens=2048", "b");
+        ui.BeforeInput = text =>
+        {
+            if (text == "/model set max_tokens=2048")
+            {
+                _ws.Write("AGENTS.md", "rule v2");
+            }
+        };
+        var loop = new AgenticLoop(settings, _ws.Session, [new ReadFile(), new RunShell()], ui, new Logger.Logger(), new CommandHandler(settings, _ws.Session, catalog), catalog);
+
+        Assert.Equal("", await loop.ExecuteLoop(TestContext.Current.CancellationToken));
+
+        Assert.Equal(3, _server.Requests.Count);
+        Assert.Equal(1, (int?)_server.Requests[0]["max_tokens"]);
+        Assert.Equal((string?)_server.MessagesOf(1)[0]!["content"], (string?)_server.MessagesOf(2)[0]!["content"]);
+    }
+
+    [Fact]
+    public async Task Multiple_tools_toggles_before_a_message_send_one_final_note()
+    {
+        _server.Reply("one").Reply("two");
+
+        await Run(new FakeUi("a", "/tools off run_shell", "/tools off edit_file", "/tools on run_shell", "b"), mode: SessionMode.Auto);
+
+        string userMessage = (string)_server.MessagesOf(1)[^1]!["content"]!;
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(userMessage, @"\[harness\] Disabled tools"));
+        Assert.Contains("Disabled tools for this workspace: edit_file.", userMessage);
+        Assert.DoesNotContain("run_shell", userMessage);
+    }
+
+    [Fact]
+    public async Task Local_title_keeps_images_and_matches_parallel_tool_calls()
+    {
+        string png = _ws.PathOf("pic.png");
+        File.WriteAllBytes(png, Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="));
+        _server.ModelsJson = """{"object":"list","data":[{"id":"local-v","object":"model","owned_by":"llama-swap","context_length":65536,"capabilities":{"vision":true}}]}""";
+        _server.Reply("saw it").Reply("Image Title");
+        var settings = new HarnessSettings
+        {
+            UserSettings = new UserSettings
+            {
+                Backends = [new Backends { Id = "local", Endpoint = _server.Endpoint }],
+                SystemPrompt = "You are a test.",
+                RequestTimeout = 30,
+                SaveSessions = true,
+                BatchToolCalls = true
+            },
+            AppState = new AppState { ActiveModel = "local-v" }
+        };
+        var catalog = new ModelCatalog(settings);
+        Assert.Empty(await catalog.LoadAsync(TestContext.Current.CancellationToken));
+        _ws.Session.History = new SessionStore(_ws.PathOf(".solv/history"));
+        var ui = new FakeUi($"look at {png}");
+        var loop = new AgenticLoop(settings, _ws.Session, [new ReadFile(), new RunShell()], ui, new Logger.Logger(), new CommandHandler(settings, _ws.Session, catalog), catalog);
+
+        Assert.Equal("", await loop.ExecuteLoop(TestContext.Current.CancellationToken));
+        if (loop.TitleTask is { } title)
+        {
+            await title;
+        }
+
+        Assert.Equal(2, _server.Requests.Count);
+        Assert.True((bool?)_server.Requests[0]["parallel_tool_calls"]);
+        Assert.True((bool?)_server.Requests[1]["parallel_tool_calls"]);
+        Assert.Contains("image_url", _server.MessagesOf(1)[1]!.ToJsonString());
+    }
+
+    [Fact]
+    public async Task Compaction_drops_frozen_disabled_tools()
+    {
+        _server.Reply("one").Reply("two").Reply("three").Reply("Summary of earlier work.").Reply("four");
+
+        await Run(new FakeUi("first", "/tools off run_shell", "second", "third", "/compact", "fourth"), mode: SessionMode.Auto);
 
         Assert.Contains("run_shell", RequestToolNames(0));
-        Assert.DoesNotContain("run_shell", RequestToolNames(1));
+        Assert.Contains("run_shell", RequestToolNames(1));
         Assert.Contains("run_shell", RequestToolNames(2));
+        Assert.DoesNotContain("run_shell", RequestToolNames(4));
     }
 
     [Theory]
@@ -3617,6 +3826,22 @@ public class AgenticLoopTests : IDisposable
         Assert.Empty(ui.Errors);
         Assert.Equal(1, _server.MessagesOf(1)[1]!["content"]!.AsArray().Count(p => (string?)p!["type"] == "image_url"));
         Assert.Equal(1, _server.MessagesOf(1)[3]!["content"]!.AsArray().Count(p => (string?)p!["type"] == "image_url"));
+    }
+
+    [Fact]
+    public async Task Attached_images_include_a_harness_note_and_clean_rollback_on_failure()
+    {
+        _server.Fail(500, "boom").Reply("seen");
+        var path = WriteTinyPng("a.png");
+
+        var ui = await RunWith(VisionSettings(true), new FakeUi($"look \"{path}\"", "plain follow-up"));
+
+        string firstText = _server.MessagesOf(0)[1]!["content"]!.AsArray().First(p => (string?)p!["type"] == "text")!["text"]!.GetValue<string>();
+        Assert.Contains("[harness] Attached 1 image(s) (a.png)", firstText);
+        Assert.Contains("do not call read_file", firstText);
+        string secondText = _server.MessagesOf(1)[1]!["content"]!.GetValue<string>();
+        Assert.Equal("plain follow-up", secondText);
+        Assert.Contains(ui.Infos, i => i.Contains("image attached: a.png 2x3"));
     }
 
     private List<string> WriteBigPngs(int count)

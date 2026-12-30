@@ -117,7 +117,7 @@ public sealed class TurnImages(SessionData sessionData, AppState appState, IUser
 
         if (_pruned.Count > prunedBefore)
         {
-            ui.ShowInfo($"Older images were replaced by a text note. Only the last {ImageAttachment.MaxHistoryImages} images stay in the conversation, up to {ImageAttachment.MaxTotalBytes / (1024 * 1024)} MB.");
+            ui.ShowInfo($"Older images were replaced by a text note. Only the last {ImageAttachment.MaxHistoryImages} images stay in the conversation, up to {ImageAttachment.MaxTotalBytes / (1024 * 1024)} MB. The next request reads the whole prompt again (no cache).");
         }
     }
 

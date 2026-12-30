@@ -70,6 +70,10 @@ public class ReadFile : ITool
             return $"error: {readError}";
         }
 
+        if (end < start)
+        {
+            return $"error: end_line ({end}) must be greater than or equal to start_line ({start})";
+        }
         var lines = text.Split('\n');
         end = Math.Min(end, lines.Length);
         if (start > lines.Length)

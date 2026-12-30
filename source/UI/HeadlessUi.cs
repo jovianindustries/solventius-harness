@@ -77,9 +77,29 @@ public sealed class HeadlessUi : IUserInterface
         _inner?.ShowAgents(agents);
     }
 
-    public Action<int>? StopAgent { get; set; }
+    public Action<int>? StopAgent
+    {
+        get => _inner?.StopAgent;
+        set
+        {
+            if (_inner is not null)
+            {
+                _inner.StopAgent = value;
+            }
+        }
+    }
 
-    public Action<int>? OpenAgentLog { get; set; }
+    public Action<int>? OpenAgentLog
+    {
+        get => _inner?.OpenAgentLog;
+        set
+        {
+            if (_inner is not null)
+            {
+                _inner.OpenAgentLog = value;
+            }
+        }
+    }
 
     public bool CanWake => true;
 
@@ -148,7 +168,7 @@ public sealed class HeadlessUi : IUserInterface
         _inner?.ShowToolResult(name, result, view);
     }
 
-    public void ShowStats(Timings timings, int contextSize)
+    public void ShowStats(Timings? timings, int contextSize)
     {
         _inner?.ShowStats(timings, contextSize);
     }

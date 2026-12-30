@@ -159,7 +159,7 @@ public class Glob : ITool
         var parts = new List<string>();
         foreach (string part in pattern[..lastSlash].Split('/'))
         {
-            if (part.Length == 0 || part is "." or ".." || part.IndexOfAny(['*', '?', '[', '{']) >= 0)
+            if (part.Length == 0 || part is "." or ".." || Filters.AlwaysIgnored.Contains(part) || part.IndexOfAny(['*', '?', '[', '{']) >= 0)
             {
                 break;
             }

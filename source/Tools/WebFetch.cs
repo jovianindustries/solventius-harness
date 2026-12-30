@@ -108,7 +108,7 @@ public class WebFetch(HttpClient? client = null, TimeSpan? timeout = null) : ITo
         {
             return "error: the address is local or private. web_fetch reads only public internet pages. Do not use run_shell or another tool to reach it.";
         }
-        catch (Exception e) when (e is HttpRequestException or IOException)
+        catch (Exception e) when (e is HttpRequestException or IOException or InvalidDataException)
         {
             return $"error: could not read {url}: {e.Message}";
         }
@@ -128,7 +128,7 @@ public class WebFetch(HttpClient? client = null, TimeSpan? timeout = null) : ITo
             return $"{header}\n\n{text}";
         }
 
-        var savedTo = context.SaveShellOutput(text, context.SessionData.WorkspaceRoot!);
+        var savedTo = context.SessionData.WorkspaceRoot is { } root ? context.SaveShellOutput(text, root) : null;
         string rest = savedTo == null ? "The full text was not saved." : $"Full text saved to {savedTo}, use grep or read_file on it.";
         return $"{header}\n\n{text[..maxChars]}\n\n… showing {maxChars} of {text.Length} chars. {rest}";
     }
@@ -196,15 +196,16 @@ public class WebFetch(HttpClient? client = null, TimeSpan? timeout = null) : ITo
         Exception? last = null;
         foreach (var address in addresses)
         {
-            var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+            Socket? socket = null;
             try
             {
+                socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
                 await socket.ConnectAsync(address, connection.DnsEndPoint.Port, ct);
                 return new NetworkStream(socket, ownsSocket: true);
             }
             catch (Exception e) when (e is SocketException or OperationCanceledException)
             {
-                socket.Dispose();
+                socket?.Dispose();
                 ct.ThrowIfCancellationRequested();
                 last = e;
             }

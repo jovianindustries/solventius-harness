@@ -21,6 +21,7 @@ public sealed class McpTool : ITool
         ToolName = JsonRpc.Text(definition["name"]) ?? "";
         Name = SafeName(server, ToolName);
         bool readOnlyHint = JsonRpc.Bool((definition["annotations"] as JsonObject)?["readOnlyHint"]) == true;
+        ReadOnlySetting = readOnlySetting;
         Risk = readOnlySetting || readOnlyHint ? Risk.ReadOnly : Risk.Destructive;
         var schema = definition["inputSchema"] is JsonObject input ? (JsonObject)input.DeepClone() : new JsonObject { ["type"] = "object" };
         schema.Remove("$schema");
@@ -45,6 +46,7 @@ public sealed class McpTool : ITool
     public string Server { get; }
     public string ToolName { get; }
     public string Name { get; }
+    public bool ReadOnlySetting { get; }
     public Risk Risk { get; }
     public Tool Definition { get; }
     public string Signature { get; }

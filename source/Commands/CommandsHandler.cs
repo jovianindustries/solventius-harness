@@ -28,6 +28,7 @@ public class CommandHandler
     public Func<bool>? CanWake;
     public Func<string?>? RestartOverride;
     public Action? BeforeRestart;
+    public Action? AfterExit;
     public Func<IReadOnlyList<string>, IReadOnlyList<string>>? RestartArguments;
     public bool RestartRequested { get; private set; }
     public Func<bool>? AgentResultsWaiting;
@@ -92,7 +93,7 @@ public class CommandHandler
         _commandsDict.Add(Commands.Btw, (Btw, "/btw <question> - Ask a side question. The answer shows above the input and is not added to the conversation. Works while the model works too (after its current tool calls). Ctrl+X or your next message closes it"));
         _commandsDict.Add(Commands.SubAgents, (SetSubAgents, "/sub-agents [on|off] - Show or set whether the model may start sub-agents (saved in settings.json). Off does not stop the ones that run"));
         _commandsDict.Add(Commands.AgentLog, (ShowAgentLog, "/agent-log [number] - Open a sub-agent's live log in a new window (Alt+number while it runs). No number lists the logs"));
-        _commandsDict.Add(Commands.Mcp, (Mcp, "/mcp [add|retry [name]|remove <name>|tools <name>] - MCP servers: apps and programs that give the model more tools. No value lists them and their status. add = a short setup in the terminal"));
+        _commandsDict.Add(Commands.Mcp, (Mcp, "/mcp [add|retry [name]|remove <name>|disable <name>|enable <name>|tools <name>] - MCP servers: apps and programs that give the model more tools. No value lists them and their status. add = a short setup in the terminal"));
         _commandsDict.Add(Commands.Tools, (SetTools, $"/tools [off|on <name> ...] - List the tools, or turn tools off or on for this workspace (saved in .solv/{DisabledTools.FileName}). The model cannot change it. Built-in and MCP tools (server__tool)"));
         _commandsDict.Add(Commands.Changelog, (ShowChangelog,"/changelog - Show what changed in this version (after an update: everything since your previous version)"));
 
@@ -520,17 +521,19 @@ public class CommandHandler
     public string ExecuteCommand(string command)
     {
         _report = null;
-        if (command[0] == '/')
+        command = command.Trim();
+        if (command.StartsWith('/'))
         {
-            command = command.Trim()[1..];
+            command = command[1..].TrimStart();
         }
         if (string.IsNullOrEmpty(command))
         {
             return "No valid command provided";
         }
-        var stripped = command.Split(' ', 2);
+        int split = command.IndexOfAny([' ', '\t', '\r', '\n']);
+        string verb = split < 0 ? command : command[..split];
 
-        if (_commandsDict.TryGetValue(stripped[0], out var action))
+        if (_commandsDict.TryGetValue(verb, out var action))
         {
             return action.Run(command);
         }
@@ -542,42 +545,88 @@ public class CommandHandler
     public string ExecuteArguments(string[] args, out bool startHarness)
     {
         startHarness = true;
-        var output = new List<string>();
+        var parsed = new List<(string Flag, Func<string, string> Run, string Value)>();
         for (var i = 0; i < args.Length; i++)
         {
-            if (args[i] == Arguments.ModelSelect)
-            {
-                output.Add($"{ListModels()}\n");
-            }
-            if (!_argsDict.TryGetValue(args[i], out var arg) || (arg.TakesValue && i + 1 == args.Length))
+            string flag = args[i];
+            if (!_argsDict.TryGetValue(flag, out var arg) || (arg.TakesValue && i + 1 == args.Length))
             {
                 Environment.ExitCode = 1;
                 startHarness = false;
-                output.Add($"Unknown or incomplete argument: {args[i]}\n{ConsolesShowHelp(string.Empty)}");
-                break;
+                return $"Unknown or incomplete argument: {flag}\n{ConsolesShowHelp(string.Empty)}";
             }
 
-            if (args[i] == Arguments.Help)
-            {
-                startHarness = false;
-            }
-
-            bool resumeWithId = args[i] == Arguments.Resume && i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal);
-            if (args[i] == Arguments.Resume && !resumeWithId)
-            {
-                startHarness = false;
-            }
-            bool helpCategory = args[i] == Arguments.Help && i + 1 < args.Length && IsHelpCategory(args[i + 1]);
-            var text = arg.Run(arg.TakesValue || resumeWithId || helpCategory ? args[++i] : string.Empty);
-            if (args[i] == Arguments.Setup && i + 1 < args.Length && FirstRunSetup.IsTarget(args[i + 1]))
+            bool resumeWithId = flag == Arguments.Resume && i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal);
+            bool helpCategory = flag == Arguments.Help && i + 1 < args.Length && IsHelpCategory(args[i + 1]);
+            string value = arg.TakesValue || resumeWithId || helpCategory ? args[++i] : string.Empty;
+            if (flag == Arguments.Setup && i + 1 < args.Length && FirstRunSetup.IsTarget(args[i + 1]))
             {
                 i++;
             }
+            parsed.Add((flag, arg.Run, value));
+        }
+
+        if (parsed.Find(p => p.Flag == Arguments.Help) is { Run: not null } helpItem)
+        {
+            startHarness = false;
+            return helpItem.Run(helpItem.Value);
+        }
+
+        if (parsed.Find(p => p.Flag == Arguments.Resume && p.Value.Length == 0) is { Run: not null } listResume)
+        {
+            startHarness = false;
+            return listResume.Run(string.Empty);
+        }
+
+        foreach (var (flag, _, value) in parsed)
+        {
+            if (flag == Arguments.Workspace && !Directory.Exists(value))
+            {
+                Environment.ExitCode = 1;
+                startHarness = false;
+                return $"Workspace {value} does not exist!";
+            }
+            if (flag == Arguments.ModelSelect && ResolveModel(value) is null)
+            {
+                Environment.ExitCode = 1;
+                startHarness = false;
+                return $"{ListModels()}\n\nInvalid model...";
+            }
+            if (flag == Arguments.Resume)
+            {
+                if (_sessionData.History is not { } store)
+                {
+                    Environment.ExitCode = 1;
+                    startHarness = false;
+                    return "Sessions are not saved in this run.";
+                }
+                if (store.Find(value) is null)
+                {
+                    Environment.ExitCode = 1;
+                    startHarness = false;
+                    return $"No saved session matches \"{value}\". Run solv {Arguments.Resume} to list them.";
+                }
+            }
+            if (flag == Arguments.Continue && _sessionData.History?.List().FirstOrDefault() is null)
+            {
+                Environment.ExitCode = 1;
+                startHarness = false;
+                return "No saved sessions to continue.";
+            }
+        }
+
+        var output = new List<string>();
+        foreach (var (flag, run, value) in parsed)
+        {
+            if (flag == Arguments.ModelSelect)
+            {
+                output.Add($"{ListModels()}\n");
+            }
+            var text = run(value);
             if (text.Length > 0)
             {
                 output.Add(text);
             }
-
             if (Environment.ExitCode != 0)
             {
                 startHarness = false;
@@ -592,6 +641,7 @@ public class CommandHandler
         if (ResolveModel(model) is null)
         {
             Environment.ExitCode = 1;
+            return "Invalid model...";
         }
 
         return SelectModel($"{Commands.ModelSelect} {model}");
@@ -604,7 +654,15 @@ public class CommandHandler
             return $"Current workspace is {_sessionData.WorkspaceRoot}";
         }
 
-        var dir = command.Split(' ', 2)[1];
+        var dir = command.Split(' ', 2)[1].Trim();
+        if (dir.Length >= 2 && dir[0] == '"' && dir[^1] == '"')
+        {
+            dir = dir[1..^1].Trim();
+        }
+        if (dir.Length == 0)
+        {
+            return $"Current workspace is {_sessionData.WorkspaceRoot}";
+        }
 
         if (!Directory.Exists(dir))
         {
@@ -624,8 +682,9 @@ public class CommandHandler
             return $"Current session mode is {_sessionData.GetCurrentSessionRiskSet?.SessionMode}\nValid modes are:\n{ModesHelp()}";
         }
 
-        command = command.Split(' ', 2)[1];
-        if (!int.TryParse(command, out _) && Enum.TryParse<SessionMode>(command, true, out var mode))
+        command = command.Split(' ', 2)[1].Trim();
+        var match = Enum.GetNames<SessionMode>().FirstOrDefault(n => n.Equals(command, StringComparison.OrdinalIgnoreCase));
+        if (match != null && Enum.TryParse<SessionMode>(match, out var mode))
         {
             if (mode == SessionMode.Restricted && !_sessionData.IsRestricted && RunningAgents?.Invoke() is > 0)
             {
@@ -768,7 +827,7 @@ public class CommandHandler
         }
         blocks.Add(new UI.ReportNote("Cost (the provider's page, updated within a few minutes):\n" + string.Join("\n", pages)));
         var toOpen = activePage ?? pages[0]!;
-        var opened = OpenUrl?.Invoke(toOpen) == true ? $"Opened {toOpen} in your browser." : "Open the address above in a browser.";
+        var opened = Browser.IsWebUrl(toOpen) && OpenUrl?.Invoke(toOpen) == true ? $"Opened {toOpen} in your browser." : "Open the address above in a browser.";
         blocks.Add(new UI.ReportNote(opened));
         return Keep(new UI.Report(text.Append(opened).ToString(), blocks));
     }
@@ -941,6 +1000,7 @@ public class CommandHandler
             return SubAgentsStatus();
         }
         var value = parts[1];
+        bool before = _userSettings.SubAgents;
         if (value.Equals("on", StringComparison.OrdinalIgnoreCase))
         {
             _userSettings.SubAgents = true;
@@ -953,7 +1013,10 @@ public class CommandHandler
         {
             return $"Unknown value '{value}'. Use on or off.";
         }
-        SubAgentsChanged?.Invoke();
+        if (_userSettings.SubAgents != before)
+        {
+            SubAgentsChanged?.Invoke();
+        }
         var status = SubAgentsStatus();
         if (!_userSettings.SubAgents && RunningAgents?.Invoke() is int running && running > 0)
         {
@@ -994,6 +1057,7 @@ public class CommandHandler
         if (target.Equals("all", StringComparison.OrdinalIgnoreCase))
         {
             _sessionData.Approvals.Clear();
+            _sessionData.ApprovedWhileUntrusted.Clear();
             return "Every tool asks again.";
         }
 
@@ -1004,6 +1068,8 @@ public class CommandHandler
         {
             return $"\"{target}\" is not in the list. /approvals lists them.";
         }
+        var removedSet = removed.ToHashSet(StringComparer.Ordinal);
+        _sessionData.ApprovedWhileUntrusted.Remove(keys => keys.Where(removedSet.Contains).ToList());
         return $"Asks again: {string.Join(", ", removed)}";
     }
 
@@ -1028,7 +1094,7 @@ public class CommandHandler
         string notSaved = _userSettings.Private ? " This conversation is not saved (private is on), so solv starts with an empty one." : _userSettings.SaveSessions ? "" : " This conversation is not saved (save_sessions is off), so solv starts with an empty one.";
         if (RestartOverride != null)
         {
-            return (RestartOverride() ?? "Restarting solv…") + notSaved;
+            return RestartOverride() is { } refusal ? refusal : "Restarting solv…" + notSaved;
         }
         RestartRequested = true;
         _sessionData.RequestQuit();
@@ -1082,15 +1148,25 @@ public class CommandHandler
 
     private SessionRecord? SessionByNumberOrId(SessionStore store, string target)
     {
-        if (!int.TryParse(target, out int number) || target.Length >= SessionStore.IdLength)
+        bool leadingZero = target.Length > 1 && target[0] == '0';
+        if (leadingZero || !int.TryParse(target, out int number) || target.Length >= SessionStore.IdLength)
         {
             return store.Find(target);
         }
         if (_listedSessionIds.Count == 0)
         {
-            return store.List().ElementAtOrDefault(number - 1);
+            var list = store.List();
+            if (number >= 1 && number <= list.Count)
+            {
+                return list[number - 1];
+            }
+            return store.Find(target);
         }
-        return number >= 1 && number <= _listedSessionIds.Count ? store.Find(_listedSessionIds[number - 1]) : null;
+        if (number >= 1 && number <= _listedSessionIds.Count)
+        {
+            return store.Find(_listedSessionIds[number - 1]);
+        }
+        return store.Find(target);
     }
 
     private string DeleteSession(string command)
@@ -1154,7 +1230,9 @@ public class CommandHandler
         {
             interval = Scheduler.MinDelay;
         }
-        if (prompt.StartsWith($"/{Commands.Loop}", StringComparison.OrdinalIgnoreCase))
+        string loopPrefix = $"/{Commands.Loop}";
+        if (prompt.Equals(loopPrefix, StringComparison.OrdinalIgnoreCase)
+            || (prompt.StartsWith(loopPrefix, StringComparison.OrdinalIgnoreCase) && char.IsWhiteSpace(prompt[loopPrefix.Length])))
         {
             return "A loop cannot start another loop.";
         }
@@ -1359,7 +1437,7 @@ public class CommandHandler
 
     private bool IsOnServer(string id)
     {
-        return _catalog.Find(id)?.Backend != null;
+        return _catalog.Find(id) is { Backend: not null, Info: not null };
     }
 
     private string ChangeModelSettings((bool Changed, string Message) result)

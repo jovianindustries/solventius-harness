@@ -87,7 +87,7 @@ namespace SolventiusHarness.UI
 
                 if (toolName == "run_shell" && GetString(doc.RootElement, "command") is { } command)
                 {
-                    var lines = SyntaxHighlighter.HighlightLines(command.TrimEnd(), "sh");
+                    var lines = SyntaxHighlighter.HighlightLines(Core.TerminalText.Visible(command.TrimEnd()), "sh");
                     return title + "\n" + string.Join("\n", lines.Select((l, i) => $"  [{UiTheme.ToolArgs}]{(i == 0 ? "$" : " ")}[/] {l}"));
                 }
 
@@ -116,13 +116,28 @@ namespace SolventiusHarness.UI
         private static string OneLine(string text)
         {
             text = Core.TerminalText.Visible(text.Replace("\r\n", "\n").Replace('\n', '⏎'));
-            return text.Length > 100 ? text[..100] + "…" : text;
+            return Truncate(text, 100);
+        }
+
+        internal static string Truncate(string text, int maxChars)
+        {
+            if (text.Length <= maxChars)
+            {
+                return text;
+            }
+            int cut = maxChars;
+            if (cut > 0 && char.IsHighSurrogate(text[cut - 1]))
+            {
+                cut--;
+            }
+            return text[..cut] + "…";
         }
 
         public static (string Text, string Color) ResultSummary(string toolName, string result)
         {
-            var lines = result.Replace("\r\n", "\n").Trim('\n').Split('\n');
-            var first = lines[0].Trim();
+            var normalized = result.Replace("\r\n", "\n");
+            var lines = normalized.Trim('\n').Split('\n');
+            var first = Core.TerminalText.Visible(lines[0].Trim());
 
             if (first.StartsWith("error:"))
             {
@@ -151,7 +166,7 @@ namespace SolventiusHarness.UI
                 case "list_dir":
                     return (first == "(empty directory)" ? "empty" : Count(body.Length, "entry", "entries"), UiTheme.ToolOk);
                 case "web_search":
-                    return (first == "no results" ? "no results" : Count(result.Split("\n\n").Length, "result"), UiTheme.ToolOk);
+                    return (first == "no results" ? "no results" : Count(normalized.Split("\n\n").Length, "result"), UiTheme.ToolOk);
                 default:
                     return (Count(result.Length == 0 ? 0 : lines.Length, "line"), UiTheme.ToolOk);
             }
@@ -239,7 +254,7 @@ namespace SolventiusHarness.UI
 
         private static string Shorten(string text)
         {
-            return text.Length > UiTheme.ToolSummaryMaxChars ? text[..(UiTheme.ToolSummaryMaxChars - 1)] + "…" : text;
+            return text.Length > UiTheme.ToolSummaryMaxChars ? Truncate(text, UiTheme.ToolSummaryMaxChars - 1) : text;
         }
 
         public static string? LanguageFor(string path)
@@ -316,9 +331,10 @@ namespace SolventiusHarness.UI
             };
             if (!string.IsNullOrEmpty(header))
             {
-                panel.Header = new PanelHeader($"[{UiTheme.CodePanelHeader}]{Markup.Escape(header)}[/]");
+                var safeHeader = Core.TerminalText.Visible(header);
+                panel.Header = new PanelHeader($"[{UiTheme.CodePanelHeader}]{Markup.Escape(safeHeader)}[/]");
                 var raw = code.Split('\n').Take(lines.Count).Select(l => l.Length).DefaultIfEmpty(0).Max();
-                FitHeader(panel, raw + (lineNumbers ? width + 3 : 0), header.Length);
+                FitHeader(panel, raw + (lineNumbers ? width + 3 : 0), safeHeader.Length);
             }
             return panel;
         }
@@ -332,8 +348,8 @@ namespace SolventiusHarness.UI
 
         private static IRenderable? EditPanel(string path, string oldText, string newText)
         {
-            oldText = oldText.Replace("\t", "    ");
-            newText = newText.Replace("\t", "    ");
+            oldText = Core.TerminalText.Visible(oldText.Replace("\t", "    "));
+            newText = Core.TerminalText.Visible(newText.Replace("\t", "    "));
             var ops = DiffLines(oldText, newText);
             if (ops.All(o => o.Kind is DiffOpKind.Context or DiffOpKind.Gap))
             {
@@ -345,39 +361,61 @@ namespace SolventiusHarness.UI
             var newLines = Lines(newText);
             var oldMarkup = SyntaxHighlighter.HighlightLines(string.Join("\n", oldLines), language);
             var newMarkup = SyntaxHighlighter.HighlightLines(string.Join("\n", newLines), language);
-            var width = ops.Max(o => o.Kind == DiffOpKind.Gap ? 0 : o.Text.Length) + 1;
+            int maxLines = UiTheme.EditPreviewLines;
+            var shownOps = maxLines > 0 && ops.Count > maxLines ? ops.Take(maxLines).ToList() : ops;
+            var width = Math.Min(shownOps.Max(o => o.Kind == DiffOpKind.Gap ? 0 : o.Text.Length) + 1, UiTheme.DiffMaxPadWidth);
 
-            var body = new List<string>(ops.Count);
+            var body = new List<string>(shownOps.Count + 1);
             int oi = 0, ni = 0, added = 0, removed = 0;
-            foreach (var (kind, text) in ops)
+            for (int index = 0; index < ops.Count; index++)
             {
-                var pad = new string(' ', Math.Max(0, width - text.Length));
+                var (kind, text) = ops[index];
+                bool emit = index < shownOps.Count;
+                var pad = emit ? new string(' ', Math.Max(0, width - text.Length)) : "";
                 switch (kind)
                 {
                     case DiffOpKind.Remove:
-                        body.Add($"[{UiTheme.DiffRemoved} on {UiTheme.DiffRemovedBackground}]- [/][on {UiTheme.DiffRemovedBackground}]{At(oldMarkup, oi++)}{pad}[/]");
+                        if (emit)
+                        {
+                            body.Add($"[{UiTheme.DiffRemoved} on {UiTheme.DiffRemovedBackground}]- [/][on {UiTheme.DiffRemovedBackground}]{At(oldMarkup, oi)}{pad}[/]");
+                        }
+                        oi++;
                         removed++;
                         break;
                     case DiffOpKind.Add:
-                        body.Add($"[{UiTheme.DiffAdded} on {UiTheme.DiffAddedBackground}]+ [/][on {UiTheme.DiffAddedBackground}]{At(newMarkup, ni++)}{pad}[/]");
+                        if (emit)
+                        {
+                            body.Add($"[{UiTheme.DiffAdded} on {UiTheme.DiffAddedBackground}]+ [/][on {UiTheme.DiffAddedBackground}]{At(newMarkup, ni)}{pad}[/]");
+                        }
+                        ni++;
                         added++;
                         break;
                     case DiffOpKind.Gap:
                         var skipped = int.Parse(text, System.Globalization.CultureInfo.InvariantCulture);
                         oi += skipped;
                         ni += skipped;
-                        body.Add($"[{UiTheme.Rule}]  … {text} unchanged[/]");
+                        if (emit)
+                        {
+                            body.Add($"[{UiTheme.Rule}]  … {text} unchanged[/]");
+                        }
                         break;
                     default:
-                        body.Add($"  {At(newMarkup, ni)}");
+                        if (emit)
+                        {
+                            body.Add($"  {At(newMarkup, ni)}");
+                        }
                         oi++;
                         ni++;
                         break;
                 }
             }
+            if (ops.Count > shownOps.Count)
+            {
+                body.Add($"[{UiTheme.Rule}]… {ops.Count - shownOps.Count} more lines[/]");
+            }
 
             return new CodeBlock(body,
-                $"[{UiTheme.CodePanelHeader}]{Markup.Escape(HeaderText(path, null))}[/] " +
+                $"[{UiTheme.CodePanelHeader}]{Markup.Escape(Core.TerminalText.Visible(HeaderText(path, null)))}[/] " +
                 $"[{UiTheme.DiffAdded}]+{added}[/] [{UiTheme.DiffRemoved}]-{removed}[/]");
         }
 

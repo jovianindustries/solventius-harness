@@ -25,6 +25,7 @@ public sealed class WebServer : IDisposable
     private const int AttemptCount = 10;
     private static readonly TimeSpan PingInterval = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan QuitDelay = TimeSpan.FromMilliseconds(300);
+    private static readonly TimeSpan IoTimeout = TimeSpan.FromSeconds(30);
 
     private readonly WebUi _ui;
     private readonly Func<WebState> _state;
@@ -47,6 +48,7 @@ public sealed class WebServer : IDisposable
     public Func<string, (int Status, string Json)>? FileView { get; init; }
     public Func<string, (int Status, string Type, byte[] Bytes)>? ImageView { get; init; }
     public Func<string, JsonElement, (int Status, string Json)>? SettingsPost { get; init; }
+    public Func<string, JsonElement, CancellationToken, Task<(int Status, string Json)>>? SettingsPostAsync { get; init; }
     public string CookieName => $"{CookiePrefix}{Port}";
     public string CookieValue => Convert.ToHexString(HMACSHA256.HashData(Encoding.UTF8.GetBytes(_token), Encoding.UTF8.GetBytes($"{Port}{Path}"))).ToLowerInvariant();
 
@@ -94,6 +96,10 @@ public sealed class WebServer : IDisposable
 
     public string? Start(string bind, int port, string slug)
     {
+        if (port is < 1 or > 65535)
+        {
+            return $"Port {port} is out of range (1-65535). Set another web_port in settings.json.";
+        }
         var host = ListenHost(bind);
         string? lastError = null;
         for (int attempt = 0; attempt < AttemptCount; attempt++)
@@ -101,11 +107,21 @@ public sealed class WebServer : IDisposable
             var (tryPort, tryPath) = OperatingSystem.IsWindows()
                 ? (port, attempt == 0 ? slug : $"{slug}-{attempt + 1}")
                 : (port + attempt, slug);
+            if (tryPort > 65535)
+            {
+                lastError = $"port {tryPort} is out of range";
+                break;
+            }
             var listener = new HttpListener();
-            listener.Prefixes.Add($"http://{host}:{tryPort}/{tryPath}/");
             try
             {
+                listener.Prefixes.Add($"http://{host}:{tryPort}/{tryPath}/");
                 listener.Start();
+            }
+            catch (Exception e) when (e is ArgumentException or UriFormatException)
+            {
+                listener.Close();
+                return $"Invalid web_bind or web_port ({bind}:{tryPort}): {e.Message}";
             }
             catch (HttpListenerException e)
             {
@@ -281,8 +297,8 @@ public sealed class WebServer : IDisposable
                 case ("GET", "api/settings") when SettingsJson != null:
                     await JsonAsync(response, 200, SettingsJson());
                     break;
-                case ("POST", "api/settings" or "api/user-models" or "api/backends" or "api/restart" or "api/mcp") when SettingsPost != null:
-                    await SettingsPostAsync(route, request, response);
+                case ("POST", "api/settings" or "api/user-models" or "api/backends" or "api/restart" or "api/mcp") when SettingsPostAsync != null || SettingsPost != null:
+                    await HandleSettingsPostAsync(route, request, response);
                     break;
                 case ("GET", "api/agent-logs"):
                     await JsonAsync(response, 200, AgentLogFeed.ListJson(AgentLogs?.Invoke() ?? [], _ui.Agents));
@@ -304,13 +320,23 @@ public sealed class WebServer : IDisposable
                     break;
             }
         }
-        catch (Exception e) when (e is HttpListenerException or ObjectDisposedException or InvalidOperationException or IOException)
+        catch (Exception e) when (e is HttpListenerException or ObjectDisposedException or InvalidOperationException or IOException or OperationCanceledException)
         {
             try
             {
                 response.StatusCode = 500;
             }
             catch (Exception ex) when (ex is HttpListenerException or ObjectDisposedException or InvalidOperationException)
+            {
+            }
+        }
+        catch (Exception)
+        {
+            try
+            {
+                await TextAsync(response, 500, "Internal server error.");
+            }
+            catch (Exception ex) when (ex is HttpListenerException or ObjectDisposedException or InvalidOperationException or IOException)
             {
             }
         }
@@ -360,6 +386,7 @@ public sealed class WebServer : IDisposable
     private static void Redirect(HttpListenerResponse response, string location)
     {
         response.StatusCode = 302;
+        response.AppendHeader("Referrer-Policy", "no-referrer");
         response.RedirectLocation = location;
     }
 
@@ -394,6 +421,7 @@ public sealed class WebServer : IDisposable
         response.AppendHeader("Cache-Control", "no-store");
         response.AppendHeader("X-Content-Type-Options", "nosniff");
         response.AppendHeader("X-Frame-Options", "DENY");
+        response.AppendHeader("Referrer-Policy", "no-referrer");
         response.AppendHeader("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-ancestors 'none'");
         await page.CopyToAsync(response.OutputStream);
     }
@@ -410,12 +438,12 @@ public sealed class WebServer : IDisposable
         using (subscription)
         {
             var output = response.OutputStream;
-            await WriteAsync(output, "retry: 2000\n\n");
+            await WriteEventAsync(output, "retry: 2000\n\n");
             foreach (var (seq, json) in backlog)
             {
-                await WriteAsync(output, $"id: {_ui.Instance}.{seq}\ndata: {json}\n\n");
+                await WriteEventAsync(output, $"id: {_ui.Instance}.{seq}\ndata: {json}\n\n");
             }
-            await output.FlushAsync();
+            await FlushEventAsync(output);
 
             while (!_stop.IsCancellationRequested)
             {
@@ -429,20 +457,34 @@ public sealed class WebServer : IDisposable
                     }
                     while (live.TryRead(out var next))
                     {
-                        await WriteAsync(output, $"id: {_ui.Instance}.{next.Seq}\ndata: {next.Json}\n\n");
+                        await WriteEventAsync(output, $"id: {_ui.Instance}.{next.Seq}\ndata: {next.Json}\n\n");
                     }
                 }
                 catch (OperationCanceledException) when (!_stop.IsCancellationRequested)
                 {
-                    await WriteAsync(output, ": ping\n\n");
+                    await WriteEventAsync(output, ": ping\n\n");
                 }
                 catch (OperationCanceledException)
                 {
                     return;
                 }
-                await output.FlushAsync();
+                await FlushEventAsync(output);
             }
         }
+    }
+
+    private async Task WriteEventAsync(Stream output, string text)
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
+        cts.CancelAfter(IoTimeout);
+        await output.WriteAsync(Encoding.UTF8.GetBytes(text), cts.Token);
+    }
+
+    private async Task FlushEventAsync(Stream output)
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
+        cts.CancelAfter(IoTimeout);
+        await output.FlushAsync(cts.Token);
     }
 
     private async Task InputAsync(HttpListenerRequest request, HttpListenerResponse response)
@@ -475,7 +517,7 @@ public sealed class WebServer : IDisposable
         });
     }
 
-    private async Task SettingsPostAsync(string route, HttpListenerRequest request, HttpListenerResponse response)
+    private async Task HandleSettingsPostAsync(string route, HttpListenerRequest request, HttpListenerResponse response)
     {
         using var body = await ReadJsonAsync(request);
         if (body is null)
@@ -483,7 +525,10 @@ public sealed class WebServer : IDisposable
             await JsonAsync(response, 400, "{\"error\":\"body missing\"}");
             return;
         }
-        var (status, json) = SettingsPost!(route["api/".Length..], body.RootElement);
+        var action = route["api/".Length..];
+        var (status, json) = SettingsPostAsync != null
+            ? await SettingsPostAsync(action, body.RootElement, _stop.Token)
+            : SettingsPost!(action, body.RootElement);
         await JsonAsync(response, status, json);
     }
 
@@ -574,7 +619,7 @@ public sealed class WebServer : IDisposable
         ["image/gif"] = ".gif",
     };
 
-    private static async Task ImageAsync(HttpListenerRequest request, HttpListenerResponse response)
+    private async Task ImageAsync(HttpListenerRequest request, HttpListenerResponse response)
     {
         var type = request.ContentType?.Split(';')[0].Trim().ToLowerInvariant() ?? "";
         if (!ImageTypes.TryGetValue(type, out var extension))
@@ -588,9 +633,11 @@ public sealed class WebServer : IDisposable
             return;
         }
         using var memory = new MemoryStream();
+        using var readTimeout = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
+        readTimeout.CancelAfter(IoTimeout);
         var buffer = new byte[81920];
         int read;
-        while ((read = await request.InputStream.ReadAsync(buffer)) > 0)
+        while ((read = await request.InputStream.ReadAsync(buffer, readTimeout.Token)) > 0)
         {
             memory.Write(buffer, 0, read);
             if (memory.Length > ImageAttachment.MaxBytes)
@@ -599,7 +646,13 @@ public sealed class WebServer : IDisposable
                 return;
             }
         }
-        var (path, error) = ClipboardImage.SaveUpload(memory.ToArray(), extension);
+        var bytes = memory.ToArray();
+        if (bytes.Length == 0 || !MatchesImageMagic(type, bytes))
+        {
+            await JsonAsync(response, 415, "{\"error\":\"not a valid image\"}");
+            return;
+        }
+        var (path, error) = ClipboardImage.SaveUpload(bytes, extension);
         if (path == null)
         {
             await JsonAsync(response, 500, FieldJson("error", error));
@@ -608,16 +661,30 @@ public sealed class WebServer : IDisposable
         await JsonAsync(response, 200, FieldJson("path", path));
     }
 
-    private static async Task<JsonDocument?> ReadJsonAsync(HttpListenerRequest request)
+    private static bool MatchesImageMagic(string type, ReadOnlySpan<byte> bytes)
+    {
+        return type switch
+        {
+            "image/png" => bytes.Length >= 8 && bytes[..8].SequenceEqual((ReadOnlySpan<byte>)[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]),
+            "image/jpeg" => bytes.Length >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF,
+            "image/gif" => bytes.Length >= 6 && (bytes[..6].SequenceEqual("GIF87a"u8) || bytes[..6].SequenceEqual("GIF89a"u8)),
+            "image/webp" => bytes.Length >= 12 && bytes[..4].SequenceEqual("RIFF"u8) && bytes[8..12].SequenceEqual("WEBP"u8),
+            _ => false
+        };
+    }
+
+    private async Task<JsonDocument?> ReadJsonAsync(HttpListenerRequest request)
     {
         if (request.ContentLength64 > MaxBodyBytes)
         {
             return null;
         }
         using var memory = new MemoryStream();
+        using var readTimeout = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
+        readTimeout.CancelAfter(IoTimeout);
         var buffer = new byte[8192];
         int read;
-        while ((read = await request.InputStream.ReadAsync(buffer)) > 0)
+        while ((read = await request.InputStream.ReadAsync(buffer, readTimeout.Token)) > 0)
         {
             memory.Write(buffer, 0, read);
             if (memory.Length > MaxBodyBytes)
@@ -724,7 +791,13 @@ public sealed class WebServer : IDisposable
 
     public void Dispose()
     {
-        _stop.Cancel();
+        try
+        {
+            _stop.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
         try
         {
             _listener?.Stop();
@@ -734,5 +807,6 @@ public sealed class WebServer : IDisposable
         {
         }
         _loop?.Wait(TimeSpan.FromSeconds(2));
+        _stop.Dispose();
     }
 }

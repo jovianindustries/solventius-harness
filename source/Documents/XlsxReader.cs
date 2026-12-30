@@ -9,6 +9,7 @@ public sealed class XlsxReader : IDocumentReader
 {
     public const int MaxRows = 2000;
     public const int MaxColumns = 16384;
+    public const int MaxWorkbookChars = 8 * 1024 * 1024;
 
     private static readonly XNamespace S = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
     private static readonly XNamespace R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -31,28 +32,77 @@ public sealed class XlsxReader : IDocumentReader
             return (null, ZipXml.NotValid(path, "Excel"));
         }
 
-        var targets = ZipXml.Load(zip, "xl/_rels/workbook.xml.rels")?.Root?.Elements(Rel + "Relationship")
-            .ToDictionary(r => (string?)r.Attribute("Id") ?? "", r => (string?)r.Attribute("Target") ?? "") ?? [];
+        var targets = new Dictionary<string, string>();
+        foreach (var rel in ZipXml.Load(zip, "xl/_rels/workbook.xml.rels")?.Root?.Elements(Rel + "Relationship") ?? [])
+        {
+            var id = (string?)rel.Attribute("Id");
+            if (!string.IsNullOrEmpty(id))
+            {
+                targets.TryAdd(id, (string?)rel.Attribute("Target") ?? "");
+            }
+        }
         var strings = SharedStrings(zip);
         var dateStyles = DateStyles(zip);
         bool date1904 = (string?)workbook.Element(S + "workbookPr")?.Attribute("date1904") is "1" or "true";
 
         var lines = new List<string>();
+        long chars = 0;
         foreach (var sheet in workbook.Element(S + "sheets")?.Elements(S + "sheet") ?? [])
         {
-            lines.Add($"--- sheet: {(string?)sheet.Attribute("name")} ---");
+            string header = $"--- sheet: {(string?)sheet.Attribute("name")} ---";
+            if (chars + header.Length > MaxWorkbookChars)
+            {
+                lines.Add("[workbook is too large; remaining sheets omitted]");
+                break;
+            }
+            lines.Add(header);
+            chars += header.Length;
             if (!targets.TryGetValue((string?)sheet.Attribute(R + "id") ?? "", out var target))
             {
                 continue;
             }
-            var entry = target.StartsWith('/') ? target[1..] : "xl/" + target;
-            var data = ZipXml.Load(zip, entry)?.Root?.Element(S + "sheetData");
-            AddRows(data, strings, dateStyles, date1904, lines);
+            var entry = ResolveTarget(target);
+            var data = entry is null ? null : ZipXml.Load(zip, entry)?.Root?.Element(S + "sheetData");
+            if (!AddRows(data, strings, dateStyles, date1904, lines, ref chars))
+            {
+                break;
+            }
         }
         return (string.Join("\n", lines), null);
     }
 
-    private static void AddRows(XElement? data, List<string> strings, HashSet<int> dateStyles, bool date1904, List<string> lines)
+    private static string? ResolveTarget(string target)
+    {
+        if (string.IsNullOrWhiteSpace(target))
+        {
+            return null;
+        }
+        string normalized = target.Replace('\\', '/');
+        string combined = normalized.StartsWith('/') ? normalized[1..] : "xl/" + normalized;
+        var parts = new List<string>();
+        foreach (var segment in combined.Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (segment == ".")
+            {
+                continue;
+            }
+            if (segment == "..")
+            {
+                if (parts.Count == 0)
+                {
+                    return null;
+                }
+                parts.RemoveAt(parts.Count - 1);
+            }
+            else
+            {
+                parts.Add(segment);
+            }
+        }
+        return parts.Count > 0 ? string.Join("/", parts) : null;
+    }
+
+    private static bool AddRows(XElement? data, List<string> strings, HashSet<int> dateStyles, bool date1904, List<string> lines, ref long chars)
     {
         int count = 0;
         foreach (var row in data?.Elements(S + "row") ?? [])
@@ -61,11 +111,19 @@ public sealed class XlsxReader : IDocumentReader
             foreach (var cell in row.Elements(S + "c"))
             {
                 int column = Column((string?)cell.Attribute("r")) ?? cells.Count;
-                while (cells.Count < column)
+                string value = CellText(cell, strings, dateStyles, date1904);
+                if (column < cells.Count)
                 {
-                    cells.Add("");
+                    cells[column] = value;
                 }
-                cells.Add(CellText(cell, strings, dateStyles, date1904));
+                else
+                {
+                    while (cells.Count < column)
+                    {
+                        cells.Add("");
+                    }
+                    cells.Add(value);
+                }
             }
             while (cells.Count > 0 && cells[^1].Length == 0)
             {
@@ -78,11 +136,19 @@ public sealed class XlsxReader : IDocumentReader
             if (count == MaxRows)
             {
                 lines.Add($"[sheet has more rows; showing the first {MaxRows}]");
-                return;
+                return true;
             }
-            lines.Add(string.Join("\t", cells));
+            string line = string.Join("\t", cells);
+            if (chars + line.Length > MaxWorkbookChars)
+            {
+                lines.Add($"[workbook is too large; showing the first {count} rows of this sheet]");
+                return false;
+            }
+            lines.Add(line);
+            chars += line.Length;
             count++;
         }
+        return true;
     }
 
     private static string CellText(XElement cell, List<string> strings, HashSet<int> dateStyles, bool date1904)
@@ -115,6 +181,10 @@ public sealed class XlsxReader : IDocumentReader
 
     private static string? DateText(double serial, bool date1904)
     {
+        if (!double.IsFinite(serial))
+        {
+            return null;
+        }
         if (date1904)
         {
             serial += 1462;
@@ -154,15 +224,19 @@ public sealed class XlsxReader : IDocumentReader
             return [];
         }
 
-        var custom = root.Element(S + "numFmts")?.Elements(S + "numFmt")
-            .Where(f => IsDateFormat((string?)f.Attribute("formatCode") ?? ""))
-            .Select(f => (int?)f.Attribute("numFmtId") ?? -1)
-            .ToHashSet() ?? [];
+        var custom = new HashSet<int>();
+        foreach (var f in root.Element(S + "numFmts")?.Elements(S + "numFmt") ?? [])
+        {
+            if (IsDateFormat((string?)f.Attribute("formatCode") ?? "") && int.TryParse((string?)f.Attribute("numFmtId"), out int fmtId))
+            {
+                custom.Add(fmtId);
+            }
+        }
         var styles = new HashSet<int>();
         int index = 0;
         foreach (var xf in root.Element(S + "cellXfs")?.Elements(S + "xf") ?? [])
         {
-            int id = (int?)xf.Attribute("numFmtId") ?? 0;
+            int id = int.TryParse((string?)xf.Attribute("numFmtId"), out int parsed) ? parsed : 0;
             if (id is >= 14 and <= 22 or >= 45 and <= 47 || custom.Contains(id))
             {
                 styles.Add(index);
@@ -185,8 +259,9 @@ public sealed class XlsxReader : IDocumentReader
             return null;
         }
         int column = 0;
-        foreach (char c in reference)
+        foreach (char raw in reference)
         {
+            char c = char.ToUpperInvariant(raw);
             if (c is < 'A' or > 'Z')
             {
                 break;

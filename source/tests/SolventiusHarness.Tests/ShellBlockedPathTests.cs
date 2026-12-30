@@ -38,6 +38,9 @@ public class ShellBlockedPathTests : IDisposable
     [InlineData("cat .solv/.ignore", ".solv/.ignore")]
     [InlineData("git show HEAD:secrets/nda.txt", "secrets/nda.txt")]
     [InlineData("git show main~2:certs/key.pem", "main~2:certs/key.pem")]
+    [InlineData("git show :secrets/nda.txt", "secrets/nda.txt")]
+    [InlineData("cat {secrets/nda.txt,src/app.cs}", "secrets/nda.txt")]
+    [InlineData("Get-Content \u201csecrets/nda.txt\u201d", "secrets/nda.txt")]
     public void A_blocked_path_in_the_command_is_found(string command, string expected)
     {
         Assert.Equal(expected, Check(command));
@@ -59,5 +62,18 @@ public class ShellBlockedPathTests : IDisposable
         Check("cat secrets/nda.txt");
 
         Assert.False(_ws.Context.PathRefused);
+    }
+
+    [Fact]
+    public void Extended_prefix_blocked_path_is_caught_on_windows()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+        string extended = @"\\?\" + _ws.PathOf("secrets/nda.txt");
+
+        Assert.True(_ws.Context.IsBlockedPath(extended));
+        Assert.Equal(extended, Check($"Get-Content {extended}"));
     }
 }
