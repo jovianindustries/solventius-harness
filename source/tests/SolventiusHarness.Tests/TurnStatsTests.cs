@@ -146,5 +146,80 @@ public class TurnStatsTests
         stats.Add(new Timings { PromptN = 600, CacheN = 50, PredictedN = 100 }, 1000);
 
         Assert.Equal((750, 1000), stats.LastContextTokens);
+        Assert.Equal(8, stats.LastCachePercent);
+    }
+
+    [Fact]
+    public void End_shows_prefill_time_and_cache_hit_percent_from_timings()
+    {
+        var stats = new TurnStats();
+        stats.Begin();
+        stats.Add(new Timings { PromptN = 50, CacheN = 950, PromptMs = 420, PredictedN = 20, PredictedMs = 1000, TtftMs = 500 }, 4096);
+
+        var parts = stats.End((text, _) => text)!;
+
+        Assert.Contains("prefill 420 ms", parts);
+        Assert.DoesNotContain(parts, p => p.StartsWith("ttft "));
+        Assert.Contains("cached 950 (95%)", parts);
+    }
+
+    [Fact]
+    public void End_falls_back_to_streaming_ttft_when_prompt_ms_is_missing()
+    {
+        var stats = new TurnStats();
+        stats.Begin();
+        stats.Add(new Timings { PromptN = 100, CacheN = 900, TtftMs = 1250 }, 4096);
+
+        var parts = stats.End((text, _) => text)!;
+
+        Assert.Contains("ttft 1.3 s", parts);
+        Assert.Contains("cached 900 (90%)", parts);
+    }
+
+    [Fact]
+    public void Ttft_only_timings_do_not_overwrite_last_context_or_cache()
+    {
+        var stats = new TurnStats();
+        stats.Begin();
+        stats.Add(new Timings { PromptN = 100, CacheN = 900, PredictedN = 50 }, 4096);
+        stats.Add(new Timings { TtftMs = 300 }, 4096);
+
+        Assert.Equal((1050, 4096), stats.LastContextTokens);
+        Assert.Equal(90, stats.LastCachePercent);
+    }
+
+    [Fact]
+    public void Set_context_clears_last_cache_percent()
+    {
+        var stats = new TurnStats();
+        stats.Add(new Timings { PromptN = 100, CacheN = 900, PredictedN = 50 }, 4096);
+
+        stats.SetContext(250, 4096);
+
+        Assert.Null(stats.LastCachePercent);
+    }
+
+    [Theory]
+    [InlineData(0, "0 ms")]
+    [InlineData(42.4, "42 ms")]
+    [InlineData(999.4, "999 ms")]
+    [InlineData(1000, "1.0 s")]
+    [InlineData(1250, "1.3 s")]
+    public void Format_ms_uses_ms_under_one_second_and_seconds_above(double ms, string expected)
+    {
+        Assert.Equal(expected, TurnStats.FormatMs(ms));
+    }
+
+    [Fact]
+    public void Reply_stream_measures_first_token_latency()
+    {
+        long now = 1000;
+        var stream = new ReplyStream(new FakeUi(), expandedReasoning: false, clock: () => now);
+        Assert.Null(stream.FirstTokenMs);
+
+        now = 1350;
+        stream.Text("hi");
+
+        Assert.Equal(350, stream.FirstTokenMs);
     }
 }

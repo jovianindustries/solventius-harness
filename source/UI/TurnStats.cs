@@ -11,6 +11,8 @@ namespace SolventiusHarness.UI
         private int _tools;
         private long _predictedN;
         private double _predictedMs;
+        private double _promptMs;
+        private double? _ttftMs;
         private long _draftN;
         private long _draftAccepted;
         private Timings? _lastTimings;
@@ -21,6 +23,7 @@ namespace SolventiusHarness.UI
         public bool InTurn { get; private set; }
         public (string Text, int? Percent)? LastContext { get; private set; }
         public (int Used, int Size)? LastContextTokens { get; private set; }
+        public int? LastCachePercent { get; private set; }
 
         public void Begin()
         {
@@ -29,6 +32,8 @@ namespace SolventiusHarness.UI
             _tools = 0;
             _predictedN = 0;
             _predictedMs = 0;
+            _promptMs = 0;
+            _ttftMs = null;
             _draftN = 0;
             _draftAccepted = 0;
             _lastTimings = null;
@@ -52,10 +57,14 @@ namespace SolventiusHarness.UI
                 return;
             }
 
-            _lastTimings = timings;
-            _contextSize = contextSize;
-            LastContext = Context(timings, contextSize);
-            LastContextTokens = contextSize > 0 ? ((timings.PromptN ?? 0) + (timings.CacheN ?? 0) + (timings.PredictedN ?? 0), contextSize) : null;
+            if (timings.PromptMs is > 0)
+            {
+                _promptMs += timings.PromptMs.Value;
+            }
+            if (timings.TtftMs is >= 0)
+            {
+                _ttftMs = (_ttftMs ?? 0) + timings.TtftMs.Value;
+            }
             if (timings.PredictedN is { } n && timings.PredictedMs is { } ms)
             {
                 _predictedN += n;
@@ -66,12 +75,23 @@ namespace SolventiusHarness.UI
                 _draftN += timings.DraftN.Value;
                 _draftAccepted += accepted;
             }
+            if (timings.PromptN is null && timings.CacheN is null && timings.PredictedN is null)
+            {
+                return;
+            }
+
+            _lastTimings = timings;
+            _contextSize = contextSize;
+            LastContext = Context(timings, contextSize);
+            LastContextTokens = contextSize > 0 ? ((timings.PromptN ?? 0) + (timings.CacheN ?? 0) + (timings.PredictedN ?? 0), contextSize) : null;
+            LastCachePercent = CachePercent(timings);
         }
 
         public void SetContext(int used, int contextSize)
         {
             LastContext = contextSize > 0 ? Context(used, contextSize) : null;
             LastContextTokens = contextSize > 0 ? (used, contextSize) : null;
+            LastCachePercent = null;
         }
 
         public List<string>? End(Func<string, int?, string> context)
@@ -92,6 +112,14 @@ namespace SolventiusHarness.UI
             {
                 parts.Add($"{_tools} {(_tools == 1 ? "tool" : "tools")}");
             }
+            if (_promptMs > 0)
+            {
+                parts.Add($"prefill {FormatMs(_promptMs)}");
+            }
+            else if (_ttftMs is > 0)
+            {
+                parts.Add($"ttft {FormatMs(_ttftMs.Value)}");
+            }
             if (_predictedMs > 0)
             {
                 parts.Add($"{Math.Ceiling(_predictedN * 1000 / _predictedMs).ToString(inv)} tok/s");
@@ -99,7 +127,8 @@ namespace SolventiusHarness.UI
             if (_lastTimings != null)
             {
                 parts.Add($"prompt {_lastTimings.PromptN ?? 0}");
-                parts.Add($"cached {_lastTimings.CacheN ?? 0}");
+                var cachePercent = CachePercent(_lastTimings);
+                parts.Add(cachePercent is > 0 ? $"cached {_lastTimings.CacheN ?? 0} ({cachePercent}%)" : $"cached {_lastTimings.CacheN ?? 0}");
                 var (text, percent) = Context(_lastTimings, _contextSize);
                 parts.Add(context(text, percent));
             }
@@ -108,6 +137,18 @@ namespace SolventiusHarness.UI
                 parts.Add($"draft {Math.Round(100.0 * _draftAccepted / _draftN).ToString(inv)}%");
             }
             return parts;
+        }
+
+        public static int? CachePercent(Timings timings)
+        {
+            int total = (timings.PromptN ?? 0) + (timings.CacheN ?? 0);
+            return total > 0 ? (int)Math.Round(100.0 * (timings.CacheN ?? 0) / total) : null;
+        }
+
+        public static string FormatMs(double ms)
+        {
+            var inv = CultureInfo.InvariantCulture;
+            return ms < 1000 ? $"{Math.Round(ms).ToString(inv)} ms" : $"{(ms / 1000.0).ToString("0.0", inv)} s";
         }
 
         public static (string Text, int? Percent) Context(Timings timings, int contextSize)

@@ -181,6 +181,11 @@ namespace SolventiusHarness.UI
                     : UiTheme.StatsLine;
                 parts.Add((context.Percent is { } percent ? ContextBar(percent, _stats.LastContextTokens) : context.Text, color));
             }
+            if (_stats.LastCachePercent is { } cachePercent)
+            {
+                var cacheColor = cachePercent < UiTheme.CacheLowPercent ? UiTheme.WarningLabel : UiTheme.StatsLine;
+                parts.Add(($"cache {cachePercent}%", cacheColor));
+            }
             parts.Add(("? for shortcuts", UiTheme.StatsLine));
             var workspace = options.Workspace();
             return new FooterStatus(UiTheme.ModeColor(mode), parts, WorkspaceName(workspace), _gitBranch.For(workspace));

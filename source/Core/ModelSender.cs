@@ -108,6 +108,8 @@ public sealed class ModelSender(ChatRequest chat, ModelSession models, HarnessSe
 
     public ReplyStream? LastStream { get; private set; }
 
+    public double? LastFirstTokenMs => LastStream?.FirstTokenMs;
+
     public bool ReasoningShown => LastStream?.ReasoningShown == true;
 
     private bool UseStream()

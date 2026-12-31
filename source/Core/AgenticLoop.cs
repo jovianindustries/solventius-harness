@@ -1104,7 +1104,7 @@ public class AgenticLoop
             _ui.ShowReply(reply.Content ?? "");
             WarnIfCutOff(response);
             _compaction.Timings = (response.Timings ?? Compaction.FromUsage(response.Usage))!;
-            _ui.ShowStats(_compaction.Timings, _models.ContextSize);
+            _ui.ShowStats(WithTtft(_compaction.Timings, _sender.LastFirstTokenMs), _models.ContextSize);
             _chatRequest.Messages!.Add(ToolCalls.WithValidArguments(reply));
 
             if (reply.ToolCalls is not { Count: > 0 })
@@ -1279,10 +1279,15 @@ public class AgenticLoop
         _ui.ShowReply(lastReply.Content ?? "");
         WarnIfCutOff(lastResponse);
         _compaction.Timings = (lastResponse.Timings ?? Compaction.FromUsage(lastResponse.Usage))!;
-        _ui.ShowStats(_compaction.Timings, _models.ContextSize);
+        _ui.ShowStats(WithTtft(_compaction.Timings, _sender.LastFirstTokenMs), _models.ContextSize);
         _chatRequest.Messages.Add(lastReply.ToolCalls is { Count: > 0 } ? lastReply with { ToolCalls = null, ResponseItems = WithoutCalls(lastReply.ResponseItems) } : lastReply);
 
         return true;
+    }
+
+    private static Timings? WithTtft(Timings? timings, double? ttftMs)
+    {
+        return timings is null || ttftMs is null ? timings : timings with { TtftMs = ttftMs };
     }
 
     private static List<System.Text.Json.JsonElement>? WithoutCalls(IReadOnlyList<System.Text.Json.JsonElement>? items)

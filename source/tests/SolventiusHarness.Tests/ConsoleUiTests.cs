@@ -54,7 +54,7 @@ public class ConsoleUiTests : IDisposable
 
         var text = _output.ToString();
         Assert.Equal(1, Count(text, "tok/s"));
-        Assert.Contains("1 tool · 40 tok/s · prompt 20 · cached 150 · context 200 / 1,000 (20%)", text);
+        Assert.Contains("1 tool · 40 tok/s · prompt 20 · cached 150 (88%) · context 200 / 1,000 (20%)", text);
     }
 
     [Fact]

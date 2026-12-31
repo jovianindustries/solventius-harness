@@ -227,6 +227,22 @@ public sealed class SpectreUiFlowTests : IDisposable
     }
 
     [Fact]
+    public void Footer_shows_last_cache_percent_after_stats_and_hides_after_context_reset()
+    {
+        WithEditor();
+        _ui.ShowStats(new Timings { PromptN = 100, CacheN = 900, PredictedN = 50 }, 4096);
+        _ui.Editor!.SetBusy(null);
+
+        Assert.Contains("cache 90%", Footer());
+
+        ClearOutput();
+        _ui.ShowContext(200, 4096);
+        _ui.Editor!.SetBusy(null);
+
+        Assert.DoesNotContain("cache 90%", Footer());
+    }
+
+    [Fact]
     public void Footer_top_rule_shows_the_workspace_folder_name()
     {
         var dir = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "solv-ws-" + Guid.NewGuid().ToString("N")[..6]));

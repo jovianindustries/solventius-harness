@@ -86,6 +86,8 @@ public record Timings
     public double? PredictedPerSecond { get; set; }
     public int? DraftN { get; set; }
     public int? DraftNAccepted { get; set; }
+    [JsonIgnore]
+    public double? TtftMs { get; set; }
 }
 
 public record Usage

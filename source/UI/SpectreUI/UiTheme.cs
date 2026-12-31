@@ -70,6 +70,7 @@ namespace SolventiusHarness.UI
         public static readonly string StatsLine = "grey";
         public static readonly int ContextWarnPercent = 70;
         public static readonly int ContextFullPercent = 90;
+        public static readonly int CacheLowPercent = 50;
         public static readonly int ContextBarCells = 10;
         public static readonly char ContextBarFull = '▰';
         public static readonly char ContextBarEmpty = '▱';

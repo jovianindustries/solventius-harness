@@ -7,6 +7,13 @@ Versions follow [Semantic Versioning](https://semver.org/); before 1.0 any relea
 
 ### Added
 
+- Turn stats now show prompt prefill time (`prefill`) from local server timings or streaming time-to-first-token (`ttft`) when server prefill time is absent, plus cache hit percentage next to cached prompt tokens (`cached N (X%)`).
+- Footer now shows the last turn's prompt cache hit rate (`cache X%`, highlighted in yellow when below 50%) next to the context bar, clearing on reset or context estimate.
+
+## [0.22.1] - 2026-12-31
+
+### Added
+
 - Built-in skill `pdf`: guides the model to read and generate PDF files using external tools (`pdftotext`, `typst`, `pandoc`, or Python packages), asking you before installing anything missing.
 
 ### Removed
@@ -790,3 +797,4 @@ First public demo build.
 [0.21.4]: https://github.com/jovianindustries/solventius-harness/releases/tag/v0.21.4
 [0.21.5]: https://github.com/jovianindustries/solventius-harness/releases/tag/v0.21.5
 [0.22.0]: https://github.com/jovianindustries/solventius-harness/releases/tag/v0.22.0
+[0.22.1]: https://github.com/jovianindustries/solventius-harness/releases/tag/v0.22.1
