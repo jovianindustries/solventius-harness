@@ -5,6 +5,16 @@ Versions follow [Semantic Versioning](https://semver.org/); before 1.0 any relea
 
 ## [Unreleased]
 
+## [0.22.1] - 2026-12-31
+
+### Added
+
+- Built-in skill `pdf`: guides the model to read and generate PDF files using external tools (`pdftotext`, `typst`, `pandoc`, or Python packages), asking you before installing anything missing.
+
+### Removed
+
+- Built-in PDF text reading (`PdfPig` dependency removed from `read_file` and drag-and-drop to reduce binary size); use the built-in `pdf` skill instead.
+
 ## [0.22.0] - 2026-12-30
 
 ### Added
@@ -782,3 +792,4 @@ First public demo build.
 [0.21.4]: https://github.com/jovianindustries/solventius-harness/releases/tag/v0.21.4
 [0.21.5]: https://github.com/jovianindustries/solventius-harness/releases/tag/v0.21.5
 [0.22.0]: https://github.com/jovianindustries/solventius-harness/releases/tag/v0.22.0
+[0.22.1]: https://github.com/jovianindustries/solventius-harness/releases/tag/v0.22.1
