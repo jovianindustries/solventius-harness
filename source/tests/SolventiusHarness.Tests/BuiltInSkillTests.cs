@@ -32,7 +32,7 @@ public class BuiltInSkillTests : IDisposable
     [Fact]
     public void Built_in_skills_are_embedded_with_a_name_and_a_description()
     {
-        Assert.Equal(["code-review", "handoff", "init", "skill-creator", "solv-guide"], SkillCatalog.BuiltIns.Select(s => s.Name).Order());
+        Assert.Equal(["code-review", "handoff", "init", "pdf", "skill-creator", "solv-guide"], SkillCatalog.BuiltIns.Select(s => s.Name).Order());
         Assert.All(SkillCatalog.BuiltIns, s => Assert.StartsWith("Use when", s.Description));
         Assert.All(SkillCatalog.BuiltIns, s => Assert.True(s.IsBuiltIn));
     }
@@ -85,6 +85,7 @@ public class BuiltInSkillTests : IDisposable
         Assert.NotNull(Skills.Find("solv-guide"));
         Assert.NotNull(Skills.Find("handoff"));
         Assert.NotNull(Skills.Find("init"));
+        Assert.NotNull(Skills.Find("pdf"));
     }
 
     [Fact]

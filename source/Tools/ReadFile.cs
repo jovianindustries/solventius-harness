@@ -17,7 +17,7 @@ public class ReadFile : ITool
         Function = new()
         {
             Name = "read_file",
-            Description = "read a specified file from disk; also returns the text of .pdf, .docx, .xlsx, .odt and .ods files",
+            Description = "read a specified file from disk; also returns the text of .docx, .xlsx, .odt and .ods files",
             Parameters = JsonNode
         .Parse(
             """
