@@ -70,7 +70,7 @@ public static class SelfTest
         ("sessions: a saved session with tool calls reads back", SessionsRoundTrip),
         ("tools: create, read, edit, grep, list, delete", ToolsRoundTrip),
         ("tools: edit_file keeps CRLF and BOM", EditKeepsCrlfAndBom),
-        ("tools: read_file returns the text of .docx and .pdf files", DocumentsRead),
+        ("tools: read_file returns the text of .docx files", DocumentsRead),
         ("tools: built-in skills are embedded and load", BuiltInSkillsLoad),
         ("update: the changelog is embedded for /changelog", ChangelogEmbedded),
         ("tools: bad arguments give errors, not crashes", BadArgumentsAreErrors),
@@ -544,19 +544,6 @@ public static class SelfTest
         Expect(!Directory.Exists(ws.PathOf("src")), "delete_file_or_folder left the folder");
     }
 
-    private const string TinyPdf = """
-        %PDF-1.4
-        1 0 obj <</Type /Catalog /Pages 2 0 R>> endobj
-        2 0 obj <</Type /Pages /Kids [3 0 R] /Count 1>> endobj
-        3 0 obj <</Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources <</Font <</F1 4 0 R>>>> /Contents 5 0 R>> endobj
-        4 0 obj <</Type /Font /Subtype /Type1 /BaseFont /Helvetica>> endobj
-        5 0 obj <</Length 39>> stream
-        BT /F1 12 Tf 10 50 Td (Hello pdf) Tj ET
-        endstream endobj
-        trailer <</Size 6 /Root 1 0 R>>
-        %%EOF
-        """;
-
     private static async Task DocumentsRead(Workspace ws)
     {
         using (var zip = System.IO.Compression.ZipFile.Open(ws.PathOf("d.docx"), System.IO.Compression.ZipArchiveMode.Create))
@@ -564,10 +551,8 @@ public static class SelfTest
         {
             writer.Write("""<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Hello docx</w:t></w:r></w:p></w:body></w:document>""");
         }
-        File.WriteAllText(ws.PathOf("p.pdf"), TinyPdf);
 
         Expect(await ws.Run(new ReadFile(), """{"path":"d.docx"}""") == "Hello docx", "read_file did not return the text of a .docx");
-        ExpectStart(await ws.Run(new ReadFile(), """{"path":"p.pdf"}"""), "--- page 1 ---\nHello pdf");
     }
 
     private static async Task EditKeepsCrlfAndBom(Workspace ws)
@@ -635,7 +620,7 @@ public static class SelfTest
     private static async Task BuiltInSkillsLoad(Workspace ws)
     {
         var names = SkillCatalog.BuiltIns.Select(s => s.Name).ToList();
-        Expect(names.Contains("solv-guide") && names.Contains("skill-creator") && names.Contains("handoff") && names.Contains("init"), $"built-in skills missing, found: {string.Join(", ", names)}");
+        Expect(names.Contains("solv-guide") && names.Contains("skill-creator") && names.Contains("handoff") && names.Contains("init") && names.Contains("pdf"), $"built-in skills missing, found: {string.Join(", ", names)}");
         ws.Session.Skills.Reload(ws.Session);
         string text = await ws.Run(new UseSkill(), """{"name":"skill-creator"}""");
         Expect(text.Contains("SKILL.md") && !text.Contains("$GLOBAL_SKILLS_FOLDER"), $"skill-creator did not load: {Shorten(text)}");

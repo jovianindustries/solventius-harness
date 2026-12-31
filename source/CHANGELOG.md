@@ -7,6 +7,16 @@ Versions follow [Semantic Versioning](https://semver.org/); before 1.0 any relea
 
 ### Added
 
+- Built-in skill `pdf`: guides the model to read and generate PDF files using external tools (`pdftotext`, `typst`, `pandoc`, or Python packages), asking you before installing anything missing.
+
+### Removed
+
+- Built-in PDF text reading (`PdfPig` dependency removed from `read_file` and drag-and-drop to reduce binary size); use the built-in `pdf` skill instead.
+
+## [0.22.0] - 2026-12-30
+
+### Added
+
 - Backend setting `concurrent_models` (default `false`): set `true` on a local server that keeps multiple models loaded at once (such as Ollama with `OLLAMA_MAX_LOADED_MODELS > 1`, LM Studio with spare VRAM, or `llama-swap` persistent groups) so a `classifier_model` or sub-agent on the same backend can run alongside the active model without a prompt or skip.
 - Cache-rebuild notices when older images are pruned, when earlier images are stripped because `vision` is turned off, or when tools are added mid-session.
 
@@ -779,3 +789,4 @@ First public demo build.
 [0.21.3]: https://github.com/jovianindustries/solventius-harness/releases/tag/v0.21.3
 [0.21.4]: https://github.com/jovianindustries/solventius-harness/releases/tag/v0.21.4
 [0.21.5]: https://github.com/jovianindustries/solventius-harness/releases/tag/v0.21.5
+[0.22.0]: https://github.com/jovianindustries/solventius-harness/releases/tag/v0.22.0

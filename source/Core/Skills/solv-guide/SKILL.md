@@ -42,7 +42,7 @@ Files and folders:
 Skills:
 - A skill is a folder with a `SKILL.md` file: front matter with `name` and `description`, then instructions.
 - Project skills: `.agents/skills/<name>/` in the workspace. Global skills: `$GLOBAL_SKILLS_FOLDER/<name>/`. User: `~/.agents/skills/<name>/`. Same name: project wins, then global, then user, then built-in.
-- Built-in: solv-guide, skill-creator (load before writing a skill), handoff (writes HANDOFF.md), init (writes AGENTS.md), code-review.
+- Built-in: solv-guide, skill-creator (load before writing a skill), handoff (writes HANDOFF.md), init (writes AGENTS.md), code-review, pdf (read and generate PDFs with external tools).
 - Load one with use_skill. Read its extra files with use_skill and `file`.
 
 Part 2: settings.json

@@ -5,7 +5,7 @@ public static class DocumentReaders
     public const long MaxDocumentBytes = 200L * 1024 * 1024;
     public const long MaxTextBytes = 50L * 1024 * 1024;
 
-    private static readonly IDocumentReader[] Readers = [new DocxReader(), new XlsxReader(), new OdfReader(), new PdfReader()];
+    private static readonly IDocumentReader[] Readers = [new DocxReader(), new XlsxReader(), new OdfReader()];
     private static readonly PlainTextReader PlainText = new();
 
     public static (string? Text, string? Error) Read(string path)

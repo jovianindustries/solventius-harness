@@ -30,6 +30,7 @@
     <EmbeddedResource Include="Core/Skills/handoff/SKILL.md" LogicalName="SolventiusHarness.Skills.handoff.SKILL.md" />
     <EmbeddedResource Include="Core/Skills/init/SKILL.md" LogicalName="SolventiusHarness.Skills.init.SKILL.md" />
     <EmbeddedResource Include="Core/Skills/code-review/SKILL.md" LogicalName="SolventiusHarness.Skills.code-review.SKILL.md" />
+    <EmbeddedResource Include="Core/Skills/pdf/SKILL.md" LogicalName="SolventiusHarness.Skills.pdf.SKILL.md" />
     <EmbeddedResource Include="CHANGELOG.md" LogicalName="SolventiusHarness.CHANGELOG.md" />
   </ItemGroup>
   <ItemGroup>
@@ -41,6 +42,5 @@
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Spectre.Console" Version="0.57.2" />
-    <PackageReference Include="PdfPig" Version="0.1.16" />
   </ItemGroup>
 </Project>

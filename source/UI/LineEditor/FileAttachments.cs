@@ -14,7 +14,7 @@ public sealed class FileAttachments
     private static readonly Regex FenceLine = new(@"^(`{3,}|~{3,})\s*[^\s`]*\s*$");
     private static readonly HashSet<string> DocumentExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".docx", ".xlsx", ".odt", ".ods", ".odp", ".pdf"
+        ".docx", ".xlsx", ".odt", ".ods", ".odp"
     };
 
     private readonly Dictionary<string, (string Name, string Block)> _files = [];

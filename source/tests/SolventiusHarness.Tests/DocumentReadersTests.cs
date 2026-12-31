@@ -3,11 +3,6 @@ using System.Text;
 
 using SolventiusHarness.Documents;
 
-using UglyToad.PdfPig.Content;
-using UglyToad.PdfPig.Core;
-using UglyToad.PdfPig.Fonts.Standard14Fonts;
-using UglyToad.PdfPig.Writer;
-
 namespace SolventiusHarness.Tests;
 
 public sealed class DocumentReadersTests : IDisposable
@@ -72,21 +67,6 @@ public sealed class DocumentReadersTests : IDisposable
     private string WriteOdf(string name, string body) =>
         WriteZip(name, ("content.xml", $"<office:document-content {Odf}><office:body>{body}</office:body></office:document-content>"));
 
-    private string WritePdf(string name, params string[] pages)
-    {
-        var builder = new PdfDocumentBuilder();
-        var font = builder.AddStandard14Font(Standard14Font.Helvetica);
-        foreach (var text in pages)
-        {
-            var page = builder.AddPage(PageSize.A4);
-            if (text.Length > 0)
-            {
-                page.AddText(text, 12, new PdfPoint(25, 700), font);
-            }
-        }
-        return WriteBytes(name, builder.Build());
-    }
-
     [Fact]
     public void Plain_text_reads_utf16_with_a_bom_and_keeps_latin1_with_replacement_characters()
     {
@@ -112,12 +92,10 @@ public sealed class DocumentReadersTests : IDisposable
     {
         var notZip = WriteBytes("a.docx", "hello"u8.ToArray());
         var brokenZip = WriteBytes("b.xlsx", "PK garbage"u8.ToArray());
-        var notPdf = WriteBytes("c.pdf", "hello"u8.ToArray());
 
-        Assert.Equal("x.pdf not found", DocumentReaders.Read(Path.Combine(_dir, "x.pdf")).Error);
+        Assert.Equal("x.docx not found", DocumentReaders.Read(Path.Combine(_dir, "x.docx")).Error);
         Assert.Equal("a.docx is not a valid Word file", DocumentReaders.Read(notZip).Error);
         Assert.StartsWith("b.xlsx could not be read as a document:", DocumentReaders.Read(brokenZip).Error);
-        Assert.Equal("c.pdf is not a valid PDF file", DocumentReaders.Read(notPdf).Error);
     }
 
     [Fact]
@@ -259,30 +237,6 @@ public sealed class DocumentReadersTests : IDisposable
         Assert.Equal("a.odt is not a valid OpenDocument text or spreadsheet file", DocumentReaders.Read(path).Error);
     }
 
-    [Fact]
-    public void Pdf_gives_the_text_of_every_page_with_page_markers()
-    {
-        var path = WritePdf("a.pdf", "First page", "", "Third page");
-
-        Assert.Equal(("--- page 1 ---\nFirst page\n--- page 2 ---\n\n--- page 3 ---\nThird page", null), DocumentReaders.Read(path));
-    }
-
-    [Fact]
-    public void Pdf_without_any_text_says_so()
-    {
-        var path = WritePdf("scan.pdf", "");
-
-        Assert.Equal("no text found in scan.pdf (scanned PDF? OCR is not supported)", DocumentReaders.Read(path).Error);
-    }
-
-    [Fact]
-    public void Broken_pdf_gives_an_error_instead_of_throwing()
-    {
-        var path = WriteBytes("a.pdf", "%PDF-1.7\ngarbage"u8.ToArray());
-
-        Assert.StartsWith("a.pdf could not be read as a document:", DocumentReaders.Read(path).Error);
-    }
-
     private string WriteSized(string name, long bytes)
     {
         var path = Path.Combine(_dir, name);
@@ -302,7 +256,7 @@ public sealed class DocumentReadersTests : IDisposable
     [Fact]
     public void A_document_over_50_mb_is_not_refused_for_its_size()
     {
-        var path = WriteSized("big.pdf", DocumentReaders.MaxTextBytes + 1);
+        var path = WriteSized("big.docx", DocumentReaders.MaxTextBytes + 1);
 
         Assert.DoesNotContain("larger than", DocumentReaders.Read(path).Error);
     }

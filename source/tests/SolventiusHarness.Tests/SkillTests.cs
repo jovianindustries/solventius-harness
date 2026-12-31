@@ -466,7 +466,7 @@ public class SkillTests : IDisposable
         WriteWorkspaceSkill("beta");
         Reload();
 
-        Assert.Equal("error: no skill \"nope\". Available: alpha, beta, code-review, handoff, init, skill-creator, solv-guide", await Use(new { name = "nope" }));
+        Assert.Equal("error: no skill \"nope\". Available: alpha, beta, code-review, handoff, init, pdf, skill-creator, solv-guide", await Use(new { name = "nope" }));
     }
 
     [Fact]
