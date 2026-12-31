@@ -466,7 +466,7 @@ public class SkillTests : IDisposable
         WriteWorkspaceSkill("beta");
         Reload();
 
-        Assert.Equal("error: no skill \"nope\". Available: alpha, beta, code-review, handoff, init, pdf, skill-creator, solv-guide", await Use(new { name = "nope" }));
+        Assert.Equal("error: no skill \"nope\". Available: alpha, beta, code-review, handoff, html-preview, init, pdf, skill-creator, solv-guide", await Use(new { name = "nope" }));
     }
 
     [Fact]
@@ -1262,5 +1262,34 @@ public class SkillTests : IDisposable
         Reload();
 
         Assert.Equal("😀tail", await Use(new { name = "alpha", file = "wide.txt", start_line = 2 }));
+    }
+
+    [Fact]
+    public async Task Use_skill_refuses_files_blocked_by_solv_ignore()
+    {
+        WriteWorkspaceSkill("alpha");
+        _ws.Write(".agents/skills/alpha/secret.txt", "TOP-SECRET");
+        _ws.Write(".solv/.ignore", ".agents/skills/alpha/secret.txt\n");
+        Reload();
+
+        string result = await Use(new { name = "alpha", file = "secret.txt" });
+
+        Assert.Equal(ToolContext.BlockedError, result);
+        Assert.True(_ws.Context.PathRefused);
+        Assert.DoesNotContain("TOP-SECRET", result);
+    }
+
+    [Fact]
+    public async Task Use_skill_refuses_loading_a_skill_whose_skill_md_is_blocked()
+    {
+        WriteWorkspaceSkill("alpha", SkillText("alpha", body: "TOP-SECRET-BODY"));
+        _ws.Write(".solv/.ignore", ".agents/skills/alpha/SKILL.md\n");
+        Reload();
+
+        string result = await Use(new { name = "alpha" });
+
+        Assert.Equal(ToolContext.BlockedError, result);
+        Assert.True(_ws.Context.PathRefused);
+        Assert.DoesNotContain("TOP-SECRET-BODY", result);
     }
 }

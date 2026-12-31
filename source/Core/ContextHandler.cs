@@ -184,7 +184,8 @@ public class ContextHandler
 
     public async Task<CompactOutcome?> VerifyAutoCompact(int usedContext, CancellationToken ct)
     {
-        if (usedContext <= 0 || !_settings.AutoCompactFor(_settings.AppState.ActiveModel))
+        int expected = usedContext + EstimateNewTokens();
+        if (usedContext < 0 || expected <= 0 || !_settings.AutoCompactFor(_settings.AppState.ActiveModel))
         {
             return null;
         }
@@ -206,7 +207,6 @@ public class ContextHandler
             return null;
         }
 
-        int expected = usedContext + EstimateNewTokens();
         if (expected <= trigger || FindCut().Index < 0)
         {
             return null;

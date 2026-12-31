@@ -391,4 +391,106 @@ public class SpectreRenderingTests
     {
         Assert.True(SyntaxHighlighter.Supports(language));
     }
+
+    [Fact]
+    public void Inline_diff_range_finds_the_changed_substring()
+    {
+        var range = ToolViews.InlineDiffRange("var timeout = 30;", "var timeout = 60;");
+
+        Assert.NotNull(range);
+        Assert.Equal(("3", "6"), ("var timeout = 30;".Substring(range.Value.OldStart, range.Value.OldLength),
+            "var timeout = 60;".Substring(range.Value.NewStart, range.Value.NewLength)));
+    }
+
+    [Fact]
+    public void Inline_diff_range_returns_null_for_completely_different_lines()
+    {
+        Assert.Null(ToolViews.InlineDiffRange("abc", "xyz"));
+    }
+
+    [Fact]
+    public void Find_start_line_returns_one_based_line_number()
+    {
+        Assert.Equal(3, ToolViews.FindStartLine("a\nb\nc\nd", "c\nd"));
+        Assert.Null(ToolViews.FindStartLine("a\nb\n", "missing"));
+    }
+
+    [Fact]
+    public void Edit_panel_renders_real_file_line_numbers_and_multi_edits()
+    {
+        using var ws = new TestWorkspace();
+        ws.Write("app.cs", "line1\nline2\nvar a = 1;\nline4\nline5\nvar b = 2;\n");
+        var args = """{"path":"app.cs","edits":[{"old_string":"var a = 1;","new_string":"var a = 10;"},{"old_string":"var b = 2;","new_string":"var b = 20;"}]}""";
+
+        var view = ToolViews.TryBuild("edit_file", args, ws.Root);
+
+        Assert.NotNull(view);
+        var output = new StringWriter();
+        var console = AnsiConsole.Create(new AnsiConsoleSettings { Ansi = AnsiSupport.No, ColorSystem = ColorSystemSupport.NoColors, Out = new AnsiConsoleOutput(output) });
+        console.Profile.Width = 120;
+        console.Write(view!);
+        var rendered = output.ToString();
+        Assert.Contains("2 edits", rendered);
+        Assert.Contains("3 - ", rendered);
+        Assert.Contains("6 + ", rendered);
+    }
+
+    [Fact]
+    public void Inline_diff_range_does_not_split_surrogate_pairs()
+    {
+        var oldLine = "status: 😀 ok";
+        var newLine = "status: 😎 ok";
+
+        var range = ToolViews.InlineDiffRange(oldLine, newLine);
+
+        Assert.NotNull(range);
+        Assert.Equal("😀", oldLine.Substring(range.Value.OldStart, range.Value.OldLength));
+        Assert.Equal("😎", newLine.Substring(range.Value.NewStart, range.Value.NewLength));
+    }
+
+    [Fact]
+    public void Edit_panel_does_not_read_sibling_prefix_or_ignored_files_for_line_numbers()
+    {
+        using var ws = new TestWorkspace();
+        var siblingDir = Directory.CreateDirectory(ws.Root + "-secret");
+        try
+        {
+            File.WriteAllText(Path.Combine(siblingDir.FullName, "leak.txt"), "line1\nline2\nsecret = 1;\n");
+            var relSibling = Path.Combine("..", Path.GetFileName(siblingDir.FullName), "leak.txt");
+            var siblingArgs = System.Text.Json.JsonSerializer.Serialize(new { path = relSibling, old_string = "secret = 1;", new_string = "secret = 2;" });
+
+            var view = ToolViews.TryBuild("edit_file", siblingArgs, ws.Root);
+            Assert.NotNull(view);
+            var output = new StringWriter();
+            var console = AnsiConsole.Create(new AnsiConsoleSettings { Ansi = AnsiSupport.No, ColorSystem = ColorSystemSupport.NoColors, Out = new AnsiConsoleOutput(output) });
+            console.Profile.Width = 120;
+            console.Write(view!);
+            Assert.DoesNotContain("3 - ", output.ToString());
+
+            ws.Write(".solv/.ignore", "blocked.txt\n");
+            ws.Write("blocked.txt", "line1\nline2\nsecret = 1;\n");
+            var blockedArgs = """{"path":"blocked.txt","old_string":"secret = 1;","new_string":"secret = 2;"}""";
+            var blockedView = ToolViews.TryBuild("edit_file", blockedArgs, ws.Root);
+            Assert.NotNull(blockedView);
+            var blockedOutput = new StringWriter();
+            var blockedConsole = AnsiConsole.Create(new AnsiConsoleSettings { Ansi = AnsiSupport.No, ColorSystem = ColorSystemSupport.NoColors, Out = new AnsiConsoleOutput(blockedOutput) });
+            blockedConsole.Profile.Width = 120;
+            blockedConsole.Write(blockedView!);
+            Assert.DoesNotContain("3 - ", blockedOutput.ToString());
+
+            ws.Write(".solv/.credentials", "line1\nline2\nKEY=secret\n");
+            var credArgs = """{"path":".solv/.credentials","old_string":"KEY=secret","new_string":"KEY=other"}""";
+            var credView = ToolViews.TryBuild("edit_file", credArgs, ws.Root);
+            Assert.NotNull(credView);
+            var credOutput = new StringWriter();
+            var credConsole = AnsiConsole.Create(new AnsiConsoleSettings { Ansi = AnsiSupport.No, ColorSystem = ColorSystemSupport.NoColors, Out = new AnsiConsoleOutput(credOutput) });
+            credConsole.Profile.Width = 120;
+            credConsole.Write(credView!);
+            Assert.DoesNotContain("3 - ", credOutput.ToString());
+        }
+        finally
+        {
+            siblingDir.Delete(recursive: true);
+        }
+    }
 }

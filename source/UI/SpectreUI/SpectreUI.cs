@@ -772,7 +772,8 @@ namespace SolventiusHarness.UI
             }
 
             FlushRun();
-            Write(() => WriteCall(name, arguments), tool: true);
+            var view = ToolViews.TryBuild(name, arguments, _editorOptions?.Workspace?.Invoke());
+            Write(() => WriteCall(name, arguments, view), tool: true);
             Busy($"Running {name}");
         }
 
@@ -808,10 +809,10 @@ namespace SolventiusHarness.UI
             Busy("Thinking");
         }
 
-        private void WriteCall(string name, string arguments)
+        private void WriteCall(string name, string arguments, Spectre.Console.Rendering.IRenderable? view)
         {
             _console.Write(new Markup(ToolViews.ToolLine(name, arguments) + "\n"));
-            if (ToolViews.TryBuild(name, arguments) is { } view)
+            if (view is not null)
             {
                 _console.Write(view);
             }

@@ -1195,4 +1195,24 @@ public class ContextHandlerTests : IDisposable
         Assert.Equal(snapshot.Count, request.Messages!.Count);
         Assert.Contains(_ui.Infos, i => i.Contains("cache preserved"));
     }
+
+    [Fact]
+    public async Task Auto_compaction_still_runs_on_a_large_next_message_after_manual_compact()
+    {
+        _server.Reply("FIRST_SUMMARY").Reply("SECOND_SUMMARY");
+        var messages = Turns(4, 3000);
+        var (handler, request, _) = Create(40000, modelCompactAt: 2000, messages: messages);
+        var turn = TurnOver(request);
+        var compaction = new Compaction(request, turn, () => handler, _ui, new Reporter(_ui, new Logger.Logger()), () => { });
+        compaction.Timings = new Timings { PromptN = 500, CacheN = 0, PredictedN = 0 };
+
+        await compaction.NowAsync(null, TestContext.Current.CancellationToken);
+        Assert.Single(_server.Requests);
+
+        request.Messages!.Add(M(Role.User, new string('a', 10000)));
+
+        await compaction.AutoAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(2, _server.Requests.Count);
+    }
 }

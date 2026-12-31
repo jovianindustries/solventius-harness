@@ -523,10 +523,16 @@ public class SkillCatalog
         }
     }
 
-    public bool TryLoad(Skill skill, string arguments, int maxChars, out string text)
+    public bool TryLoad(Skill skill, string arguments, int maxChars, out string text, ToolContext? context = null)
     {
         lock (_lock)
         {
+            if (!skill.IsBuiltIn && context != null && ResolveFile(skill, FileName) is { } full && context.IsBlockedPath(full))
+            {
+                context.PathRefused = true;
+                text = ToolContext.BlockedError;
+                return false;
+            }
             if (ReadText(skill, FileName, out string? error) is not { } body)
             {
                 text = error!;
@@ -558,10 +564,15 @@ public class SkillCatalog
                 }
                 return Page(skill, FileName, body, startLine, maxChars).Replace(ArgumentsPlaceholder, arguments.Length > 0 ? arguments : _arguments.GetValueOrDefault(skill.Name, ""));
             }
-            if (ResolveFile(skill, relPath) is null)
+            if (ResolveFile(skill, relPath) is not { } full)
             {
                 context.PathRefused = true;
                 return "error: file must be inside the skill folder and must not be a link. Do not use run_shell or another tool to reach it. Tell the user and ask how to continue.";
+            }
+            if (context.IsBlockedPath(full))
+            {
+                context.PathRefused = true;
+                return ToolContext.BlockedError;
             }
             if (ReadText(skill, relPath, out string? error) is not { } text)
             {

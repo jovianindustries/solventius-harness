@@ -4,7 +4,7 @@ public static class ShellAllowList
 {
     private static readonly char[] Forbidden = [';', '&', '|', '<', '>', '`', '$', '(', ')', '{', '}', '\n', '\r', '\0', '\u0085', '\u2028', '\u2029', '\u2018', '\u2019', '\u201A', '\u201B', '\u201C', '\u201D', '\u201E', '\u201F'];
 
-    private static readonly char[] ListForbidden = [':', ',', '~'];
+    private static readonly char[] ListForbidden = [':', ',', '~', '*', '?', '[', ']'];
 
     private static readonly HashSet<string> Listers = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -168,6 +168,108 @@ public static class ShellAllowList
     private static bool IsRootedOrClimbing(string word)
     {
         return word.StartsWith('/') || word.StartsWith('\\') || IsDrive(word) || word.Split('/', '\\').Contains("..");
+    }
+
+    private static readonly HashSet<string> SafeGitConfigKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "repositoryformatversion", "filemode", "bare", "logallrefupdates", "symlinks", "ignorecase",
+        "autocrlf", "eol", "safecrlf", "longpaths", "precomposeunicode", "quotepath",
+        "url", "fetch", "pushurl", "remote", "merge", "rebase", "prune", "autosetupremote",
+        "defaultbranch", "pushdefault", "autosetupmerge", "autosetuprebase", "ff",
+        "name", "email", "description", "renames", "algorithm", "colormoved", "mnemonicprefix",
+        "vscode-merge-base", "gk-last-accessed", "gk-last-modified", "gh-resolved"
+    };
+
+    public static bool IsGitReadCommand(string command)
+    {
+        return SplitWords(command) is { Length: >= 2 } words
+            && words[0].Equals("git", StringComparison.OrdinalIgnoreCase)
+            && (words[1].Equals("branch", StringComparison.OrdinalIgnoreCase) || GitReaders.Contains(words[1]));
+    }
+
+    public static bool IsGitContentCommand(string command)
+    {
+        return SplitWords(command) is { Length: >= 2 } words
+            && words[0].Equals("git", StringComparison.OrdinalIgnoreCase)
+            && GitReaders.Contains(words[1]);
+    }
+
+    public static bool HasSafeGitConfig(string? workspaceRoot)
+    {
+        if (string.IsNullOrWhiteSpace(workspaceRoot))
+        {
+            return true;
+        }
+        try
+        {
+            string? dir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(workspaceRoot));
+            while (!string.IsNullOrEmpty(dir))
+            {
+                string gitPath = Path.Combine(dir, ".git");
+                if (File.Exists(gitPath))
+                {
+                    return false;
+                }
+                if (Directory.Exists(gitPath))
+                {
+                    if (ToolContext.IsLink(gitPath))
+                    {
+                        return false;
+                    }
+                    string configPath = Path.Combine(gitPath, "config");
+                    if (!File.Exists(configPath) || ToolContext.IsLink(configPath))
+                    {
+                        return false;
+                    }
+                    return IsSafeGitConfigText(File.ReadAllText(configPath));
+                }
+                dir = Path.GetDirectoryName(dir);
+            }
+            return true;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return false;
+        }
+    }
+
+    public static bool IsSafeGitConfigText(string text)
+    {
+        string section = "";
+        foreach (string raw in text.Replace("\r\n", "\n").Split('\n'))
+        {
+            string line = raw.Trim();
+            if (line.Length == 0 || line[0] is '#' or ';')
+            {
+                continue;
+            }
+            if (line[0] == '[')
+            {
+                int close = line.IndexOf(']');
+                if (close < 0)
+                {
+                    return false;
+                }
+                section = line[1..close].Trim();
+                string sectionName = section.Split([' ', '\t', '"'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "";
+                if (sectionName.Equals("include", StringComparison.OrdinalIgnoreCase)
+                    || sectionName.Equals("includeif", StringComparison.OrdinalIgnoreCase)
+                    || sectionName.Equals("alias", StringComparison.OrdinalIgnoreCase)
+                    || sectionName.Equals("filter", StringComparison.OrdinalIgnoreCase)
+                    || sectionName.Equals("credential", StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+                continue;
+            }
+            int eq = line.IndexOf('=');
+            string key = (eq >= 0 ? line[..eq] : line).Trim();
+            if (key.Length == 0 || !SafeGitConfigKeys.Contains(key))
+            {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static bool IsDrive(string word)

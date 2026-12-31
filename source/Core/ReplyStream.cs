@@ -11,7 +11,7 @@ public sealed class ReplyStream(IUserInterface ui, bool expandedReasoning, Func<
     public const int IntervalMs = 50;
 
     private readonly Func<long> _clock = clock ?? (() => Environment.TickCount64);
-    private readonly long _start = (clock ?? (() => Environment.TickCount64))();
+    private long _start = (clock ?? (() => Environment.TickCount64))();
     private readonly StringBuilder _text = new();
     private readonly StringBuilder _reasoning = new();
     private int _tokens;
@@ -22,6 +22,11 @@ public sealed class ReplyStream(IUserInterface ui, bool expandedReasoning, Func<
     public bool ReasoningShown { get; private set; }
     public bool Received => _tokens > 0;
     public double? FirstTokenMs => _firstToken >= 0 ? Math.Max(0, _firstToken - _start) : null;
+
+    public void ResetStart()
+    {
+        _start = _clock();
+    }
 
     public void Reasoning(string delta)
     {

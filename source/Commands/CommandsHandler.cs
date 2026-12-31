@@ -1238,7 +1238,7 @@ public class CommandHandler
         }
 
         scheduler.StartLoop(interval, prompt);
-        scheduler.SetWakeup(TimeSpan.Zero, prompt, interval is { } set ? $"/loop every {Scheduler.Format(set)}" : "/loop");
+        scheduler.SetWakeup(TimeSpan.Zero, prompt, interval is { } set ? $"/loop every {Scheduler.Format(set)}" : "/loop", isLoop: interval == null);
         var mode = _sessionData.GetCurrentSessionRiskSet!.SessionMode;
         string warning = mode is SessionMode.Auto or SessionMode.Full ? $" Careful: in {mode} mode each run acts without asking." : "";
         string how = interval is { } shown ? $"now and then every {Scheduler.Format(shown)}" : "now; the model picks when to run it again";

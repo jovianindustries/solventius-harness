@@ -297,6 +297,92 @@ public class EditFileTests : IDisposable
         Assert.StartsWith("error:", result);
         Assert.Equal("original", File.ReadAllText(_ws.PathOf(outside)));
     }
+
+    [Fact]
+    public async Task Applies_multiple_non_overlapping_edits_atomically()
+    {
+        _ws.Write("a.cs", "int a = 1;\nint b = 2;\nint c = 3;\n");
+
+        var result = await _ws.Run(new EditFile(), new
+        {
+            path = "a.cs",
+            edits = new[]
+            {
+                new { old_string = "int c = 3;", new_string = "int c = 30;" },
+                new { old_string = "int a = 1;", new_string = "int a = 10;" }
+            }
+        });
+
+        Assert.StartsWith("ok: applied 2 edits", result);
+        Assert.Equal("int a = 10;\nint b = 2;\nint c = 30;\n", File.ReadAllText(_ws.PathOf("a.cs")));
+    }
+
+    [Fact]
+    public async Task Multi_edit_leaves_file_unchanged_when_one_edit_is_missing()
+    {
+        _ws.Write("a.cs", "int a = 1;\nint b = 2;\n");
+
+        var result = await _ws.Run(new EditFile(), new
+        {
+            path = "a.cs",
+            edits = new[]
+            {
+                new { old_string = "int a = 1;", new_string = "int a = 10;" },
+                new { old_string = "missing", new_string = "x" }
+            }
+        });
+
+        Assert.StartsWith("error: edits[1].old_string not found", result);
+        Assert.Equal("int a = 1;\nint b = 2;\n", File.ReadAllText(_ws.PathOf("a.cs")));
+    }
+
+    [Fact]
+    public async Task Multi_edit_rejects_overlapping_edits()
+    {
+        _ws.Write("a.cs", "alpha beta gamma\n");
+
+        var result = await _ws.Run(new EditFile(), new
+        {
+            path = "a.cs",
+            edits = new[]
+            {
+                new { old_string = "alpha beta", new_string = "A" },
+                new { old_string = "beta gamma", new_string = "B" }
+            }
+        });
+
+        Assert.Contains("overlap", result);
+        Assert.Equal("alpha beta gamma\n", File.ReadAllText(_ws.PathOf("a.cs")));
+    }
+
+    [Fact]
+    public async Task Multi_edit_rejects_mixing_edits_and_old_string()
+    {
+        _ws.Write("a.cs", "hello\n");
+
+        var result = await _ws.Run(new EditFile(), new
+        {
+            path = "a.cs",
+            old_string = "hello",
+            new_string = "hi",
+            edits = new[] { new { old_string = "hello", new_string = "hi" } }
+        });
+
+        Assert.StartsWith("error:", result);
+        Assert.Equal("hello\n", File.ReadAllText(_ws.PathOf("a.cs")));
+    }
+
+    [Fact]
+    public async Task Preserves_mixed_line_endings_without_converting_untouched_lines()
+    {
+        string initial = "line1\nline2\nline3\r\nline4\n";
+        File.WriteAllBytes(_ws.PathOf("mixed.txt"), Encoding.UTF8.GetBytes(initial));
+
+        var result = await _ws.Run(new EditFile(), new { path = "mixed.txt", old_string = "line1\nline2", new_string = "first\nsecond" });
+
+        Assert.StartsWith("ok:", result);
+        Assert.Equal("first\nsecond\nline3\r\nline4\n", File.ReadAllText(_ws.PathOf("mixed.txt")));
+    }
 }
 
 public class DeleteFileOrFolderTests : IDisposable

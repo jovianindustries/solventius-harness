@@ -63,7 +63,7 @@ public class UseSkill : ITool
             string extra = arguments.Length > 0 ? $"\n\nARGUMENTS: {arguments}" : "";
             return Task.FromResult($"ok: skill {skill.Name} is already loaded above; follow it{extra}");
         }
-        skills.TryLoad(skill, arguments, context.ReadFileMaxChars, out string text);
+        skills.TryLoad(skill, arguments, context.ReadFileMaxChars, out string text, context);
         return Task.FromResult(text);
     }
 }

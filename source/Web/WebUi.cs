@@ -382,7 +382,7 @@ public sealed class WebUi : IUserInterface
     private void PublishContext()
     {
         var context = _stats.LastContext;
-        Publish("context", ("text", context?.Text ?? ""), ("percent", context?.Percent));
+        Publish("context", ("text", context?.Text ?? ""), ("percent", context?.Percent), ("cachePercent", _stats.LastCachePercent));
     }
 
     public void ShowBusy(string label)
@@ -698,25 +698,32 @@ public sealed class WebUi : IUserInterface
                 return (null, null);
             }
             var language = SyntaxHighlighter.LanguageForPath(path.GetString()!);
-            if (name != "edit_file" || !root.TryGetProperty("old_string", out var old) || old.ValueKind != JsonValueKind.String)
+            if (name != "edit_file" || ToolViews.ParseEditArgs(root) is not { Count: > 0 } edits)
             {
                 return (language, null);
             }
 
-            var replacement = root.TryGetProperty("new_string", out var value) && value.ValueKind == JsonValueKind.String ? value.GetString()! : "";
-            var ops = ToolViews.DiffLines(old.GetString()!.Replace("\t", "    "), replacement.Replace("\t", "    "));
-            if (ops.All(o => o.Kind is ToolViews.DiffOpKind.Context or ToolViews.DiffOpKind.Gap))
+            var lines = new List<string>();
+            foreach (var (oldText, newText) in edits)
             {
-                return (language, null);
+                var ops = ToolViews.DiffLines(oldText.Replace("\t", "    "), newText.Replace("\t", "    "));
+                if (ops.All(o => o.Kind is ToolViews.DiffOpKind.Context or ToolViews.DiffOpKind.Gap))
+                {
+                    continue;
+                }
+                if (lines.Count > 0)
+                {
+                    lines.Add("…");
+                }
+                lines.AddRange(ops.Select(o => o.Kind switch
+                {
+                    ToolViews.DiffOpKind.Remove => "-" + o.Text,
+                    ToolViews.DiffOpKind.Add => "+" + o.Text,
+                    ToolViews.DiffOpKind.Gap => "…" + o.Text,
+                    _ => " " + o.Text,
+                }));
             }
-            var lines = ops.Select(o => o.Kind switch
-            {
-                ToolViews.DiffOpKind.Remove => "-" + o.Text,
-                ToolViews.DiffOpKind.Add => "+" + o.Text,
-                ToolViews.DiffOpKind.Gap => "…" + o.Text,
-                _ => " " + o.Text,
-            });
-            return (language, string.Join("\n", lines));
+            return lines.Count == 0 ? (language, null) : (language, string.Join("\n", lines));
         }
         catch (JsonException)
         {

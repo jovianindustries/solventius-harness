@@ -1375,4 +1375,49 @@ public class SubAgentTests : IDisposable
         Assert.True(a.SameMachineAs(b));
         Assert.False(a.SameMachineAs(c));
     }
+
+    [Fact]
+    public void Format_agent_results_caps_combined_size_and_keeps_short_results_intact()
+    {
+        int cap = SubAgent.TotalResultCapFor(32768);
+        var results = new List<AgentResult> { new(1, "quick", "short ok") };
+        for (int i = 2; i <= 16; i++)
+        {
+            results.Add(new AgentResult(i, $"worker {i}", new string((char)('a' + i % 26), 4000)));
+        }
+
+        string formatted = AgenticLoop.FormatAgentResults(results, cap);
+
+        Assert.True(formatted.Length <= cap);
+        Assert.Contains("Sub-agent #1 (quick) finished. Its result:\nshort ok", formatted);
+        for (int i = 2; i <= 16; i++)
+        {
+            Assert.Contains($"Sub-agent #{i} (worker {i}) finished.", formatted);
+        }
+        Assert.Contains("[cut to fit context]", formatted);
+    }
+
+    [Fact]
+    public async Task Model_scheduled_prompt_does_not_reset_sub_agent_limit()
+    {
+        var start = DateTime.Now;
+        var scheduler = _ws.Session.Scheduler;
+        scheduler.Clock = () => scheduler.PendingWakeup is null ? start : start.AddHours(2);
+
+        for (int i = 0; i < SubAgent.MaxPerTurn; i++)
+        {
+            _server.Sub(s => s.Reply($"done {i}"));
+            _server.CallTool("spawn_agent", new { description = $"a{i}", prompt = $"Task {i}" });
+        }
+        _server.CallTool("schedule_wakeup", new { delay_seconds = 60, prompt = "spawn more", reason = "retry" })
+            .Reply("waiting")
+            .CallTool("spawn_agent", new { description = "extra", prompt = "Extra task", user_asked = true })
+            .Reply("blocked")
+            .Reply("done");
+
+        List<ITool> tools = [new ReadFile(), new SpawnAgent(), new ScheduleWakeup()];
+        await Run(new FakeUi("do five"), tools: tools, wake: true);
+
+        Assert.Contains(_server.MainRequests, r => ToolResults(r).Any(res => res.Contains($"limit of {SubAgent.MaxPerTurn} sub-agents")));
+    }
 }

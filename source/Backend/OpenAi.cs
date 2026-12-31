@@ -70,6 +70,7 @@ public class OpenAi(string? apiKey) : IInferenceBackend
         if (includeSummary && result.Status == 400 && !result.ContextExceeded && result.Error?.Contains("summary", StringComparison.OrdinalIgnoreCase) == true)
         {
             SummaryRejected = true;
+            (stream as ReplyStream)?.ResetStart();
             result = await SendOnceAsync(httpClient, request, thinking, false, ct, stream);
         }
         return result;

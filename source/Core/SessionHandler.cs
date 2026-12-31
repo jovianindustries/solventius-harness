@@ -68,8 +68,23 @@ public class SessionHandler
     {
         var store = _sessionData.History;
         var history = _chatRequest.Messages;
-        if (store == null || history == null || !_userSettings.SaveSessions || _userSettings.Private || !history.Skip(1).Any(m => m.Role == Role.User))
+        if (store == null || history == null || !_userSettings.SaveSessions || _userSettings.Private)
         {
+            return;
+        }
+        if (!history.Skip(1).Any(m => m.Role == Role.User))
+        {
+            if (_saved && _sessionData.SessionId is { } id)
+            {
+                if (store.Delete(id) is { } deleteError)
+                {
+                    _log.LogError($"Could not delete empty session {id}: {deleteError}");
+                }
+                else
+                {
+                    _saved = false;
+                }
+            }
             return;
         }
 
@@ -129,9 +144,34 @@ public class SessionHandler
     {
         _sessionData.UseSession(record.Id, record.Title, record.Created);
         _chatRequest.Messages!.AddRange(record.Messages);
+        var toolNames = new Dictionary<string, string>();
         foreach (var message in record.Messages)
         {
-            _sessionData.KnownUrls.AddFrom(message.Content);
+            if (message.Role == Role.Assistant && message.ToolCalls != null)
+            {
+                foreach (var call in message.ToolCalls)
+                {
+                    if (call.Id != null && call.Function?.Name != null)
+                    {
+                        toolNames[call.Id] = call.Function.Name;
+                    }
+                }
+            }
+            else if (message.Role == Role.User)
+            {
+                _sessionData.KnownUrls.AddFrom(message.Content);
+            }
+            else if (message.Role == Role.Tool
+                && message.ToolCallId != null
+                && toolNames.TryGetValue(message.ToolCallId, out var toolName)
+                && toolName is "web_fetch" or "web_search")
+            {
+                string unwrapped = UntrustedInput.Unwrap(message.Content ?? "");
+                if (!ToolRunner.IsErrorOutput(unwrapped))
+                {
+                    _sessionData.KnownUrls.AddFrom(unwrapped);
+                }
+            }
         }
         _sessionData.ConfigGuard.Snapshot();
         if (record.Untrusted || UntrustedInput.UsedIn(record.Messages))
@@ -383,7 +423,10 @@ public class SessionHandler
             ChatResult result = await target.Inference.SendChatAsync(target.Http, request, null, timeout.Token);
             if (result.Response == null)
             {
-                classifier.Fail(result.Error ?? "no reply");
+                if (result.Exception is not OperationCanceledException && result.Error != BackendHttp.TimedOut)
+                {
+                    classifier.Fail(result.Error ?? "no reply");
+                }
                 return null;
             }
             _sessionData.Usage.Add(target.Model, result.Response.Usage);
@@ -391,6 +434,11 @@ public class SessionHandler
         }
         catch (OperationCanceledException) when (_sessionData.QuitToken.IsCancellationRequested)
         {
+            return null;
+        }
+        catch (OperationCanceledException)
+        {
+            _log.LogInfo("classifier title request timed out");
             return null;
         }
         catch (Exception e)

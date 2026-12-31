@@ -18,6 +18,7 @@ public sealed class TurnHistory(ChatRequest chat, SessionData sessionData, TurnI
     public string? ModeNote { get; set; }
     public string? ToolsNote { get; set; }
     public string? SubAgentsNote { get; set; }
+    public string? MemoryNote { get; set; }
     public bool CutOff { get; set; }
     public bool Interrupted { get; private set; }
 
@@ -28,6 +29,7 @@ public sealed class TurnHistory(ChatRequest chat, SessionData sessionData, TurnI
         ModeNote = null;
         ToolsNote = null;
         SubAgentsNote = null;
+        MemoryNote = null;
         CutOff = false;
         Interrupted = false;
         _carried.Clear();
@@ -70,6 +72,11 @@ public sealed class TurnHistory(ChatRequest chat, SessionData sessionData, TurnI
         {
             message = $"{SubAgentsNote}\n\n{message}";
             SubAgentsNote = null;
+        }
+        if (MemoryNote != null)
+        {
+            message = $"{MemoryNote}\n\n{message}";
+            MemoryNote = null;
         }
         if (CutOff)
         {

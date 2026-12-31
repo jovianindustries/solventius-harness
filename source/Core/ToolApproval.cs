@@ -96,7 +96,7 @@ public class ToolApproval
                 var description = tool.Describe(args, context) ?? functionArguments;
                 if (globalSkill)
                 {
-                    description = $"global skill, loads in every project: {description}{GlobalSkillPreview(args)}";
+                    description = $"global skill, loads in every project: {description}{GlobalSkillPreview(tool, args)}";
                 }
                 if (sendsOut)
                 {
@@ -232,17 +232,56 @@ public class ToolApproval
         };
     }
 
-    private static string GlobalSkillPreview(Dictionary<string, JsonElement> args)
+    private static string GlobalSkillPreview(ITool tool, Dictionary<string, JsonElement> args)
     {
         var toolArgs = new ToolArgs(args);
-        string content = toolArgs.OptionalString("content", "");
-        string oldText = toolArgs.OptionalString("old_string", "");
-        string newText = toolArgs.OptionalString("new_string", "");
-        if (toolArgs.Error != null)
+        string preview;
+        if (tool is CreateFile)
+        {
+            string content = toolArgs.OptionalString("content", "");
+            if (toolArgs.Error != null)
+            {
+                return "";
+            }
+            preview = content.Length > 0 ? $"\n\n{content}" : "";
+        }
+        else if (tool is EditFile)
+        {
+            if (toolArgs.Has("edits"))
+            {
+                var items = toolArgs.Array("edits");
+                if (toolArgs.Error != null)
+                {
+                    return "";
+                }
+                var parts = new List<string>(items.Count);
+                foreach (var item in items)
+                {
+                    if (item.ValueKind != JsonValueKind.Object
+                        || !item.TryGetProperty("old_string", out var oldEl) || oldEl.ValueKind != JsonValueKind.String
+                        || !item.TryGetProperty("new_string", out var newEl) || newEl.ValueKind != JsonValueKind.String)
+                    {
+                        continue;
+                    }
+                    parts.Add($"\n\nreplace:\n{oldEl.GetString()}\n\nwith:\n{newEl.GetString()}");
+                }
+                preview = string.Concat(parts);
+            }
+            else
+            {
+                string oldText = toolArgs.OptionalString("old_string", "");
+                string newText = toolArgs.OptionalString("new_string", "");
+                if (toolArgs.Error != null)
+                {
+                    return "";
+                }
+                preview = oldText.Length > 0 ? $"\n\nreplace:\n{oldText}\n\nwith:\n{newText}" : "";
+            }
+        }
+        else
         {
             return "";
         }
-        string preview = content.Length > 0 ? $"\n\n{content}" : oldText.Length > 0 ? $"\n\nreplace:\n{oldText}\n\nwith:\n{newText}" : "";
         return new string(preview.Where(c => c is '\n' or '\t' || !char.IsControl(c)).ToArray());
     }
 

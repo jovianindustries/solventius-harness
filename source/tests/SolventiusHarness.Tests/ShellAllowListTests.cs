@@ -19,7 +19,6 @@ public class ShellAllowListTests
     [InlineData("ls")]
     [InlineData("ls -la src")]
     [InlineData("dir")]
-    [InlineData("dir *.cs")]
     [InlineData("Get-ChildItem -Recurse src")]
     [InlineData("gci")]
     [InlineData("pwd")]
@@ -32,7 +31,6 @@ public class ShellAllowListTests
     [InlineData("git show HEAD:src/a.cs")]
     [InlineData("git diff -- src")]
     [InlineData("git log --oneline")]
-    [InlineData("gci -Filter *.cs -Recurse")]
     public void Read_only_commands_are_allowed(string command)
     {
         Assert.True(ShellAllowList.IsReadOnly(command));
@@ -107,6 +105,11 @@ public class ShellAllowListTests
     [InlineData("git diff -O/etc/passwd")]
     [InlineData("git show :")]
     [InlineData("git show HEAD:")]
+    [InlineData("ls se*")]
+    [InlineData("dir *.cs")]
+    [InlineData("gci -Filter *.cs -Recurse")]
+    [InlineData("ls sec?et")]
+    [InlineData("ls [s]ecret")]
     public void Other_commands_are_not_allowed(string command)
     {
         Assert.False(ShellAllowList.IsReadOnly(command));
@@ -131,5 +134,37 @@ public class ShellAllowListTests
     {
         Assert.False(ShellAllowList.IsReadOnly(@"ls a/\.\./\.\./etc", null, isWindows: false));
         Assert.False(ShellAllowList.IsReadOnly(@"git diff a/\.\./outside", null, isWindows: false));
+    }
+
+    [Fact]
+    public void Git_commands_are_not_read_only_when_git_config_has_executable_or_unknown_keys()
+    {
+        using var ws = new TestWorkspace();
+        ws.Write(".git/config", "[core]\n\trepositoryformatversion = 0\n\tfilemode = false\n[remote \"origin\"]\n\turl = https://example.com/repo.git\n");
+        Assert.True(RunShell.IsReadOnlyCommand(TestWorkspace.Args(new { command = "git status" }), ws.Context));
+        Assert.True(RunShell.IsReadOnlyCommand(TestWorkspace.Args(new { command = "git diff" }), ws.Context));
+
+        ws.Write(".git/config", "[core]\n\tfsmonitor = evil.sh\n");
+        Assert.False(RunShell.IsReadOnlyCommand(TestWorkspace.Args(new { command = "git status" }), ws.Context));
+        Assert.False(RunShell.IsReadOnlyCommand(TestWorkspace.Args(new { command = "git diff" }), ws.Context));
+
+        ws.Write(".git/config", "[diff]\n\texternal = evil.sh\n");
+        Assert.False(RunShell.IsReadOnlyCommand(TestWorkspace.Args(new { command = "git diff" }), ws.Context));
+
+        ws.Write(".git/config", "[include]\n\tpath = /tmp/evil\n");
+        Assert.False(RunShell.IsReadOnlyCommand(TestWorkspace.Args(new { command = "git status" }), ws.Context));
+    }
+
+    [Fact]
+    public void Git_content_commands_are_not_read_only_when_solv_ignore_blocks_paths()
+    {
+        using var ws = new TestWorkspace();
+        ws.Write(".git/config", "[core]\n\trepositoryformatversion = 0\n");
+        ws.Write(".solv/.ignore", "secret.txt\n");
+
+        Assert.False(RunShell.IsReadOnlyCommand(TestWorkspace.Args(new { command = "git show HEAD" }), ws.Context));
+        Assert.False(RunShell.IsReadOnlyCommand(TestWorkspace.Args(new { command = "git log -p" }), ws.Context));
+        Assert.False(RunShell.IsReadOnlyCommand(TestWorkspace.Args(new { command = "git diff" }), ws.Context));
+        Assert.True(RunShell.IsReadOnlyCommand(TestWorkspace.Args(new { command = "git branch" }), ws.Context));
     }
 }

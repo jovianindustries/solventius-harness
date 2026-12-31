@@ -270,4 +270,15 @@ public class MemoryToolTests : IDisposable
         Assert.Equal("forget the workspace memory: RDC", memory.Describe(TestWorkspace.Args(new { action = "forget", scope = "workspace", title = "RDC" }), _ws.Context));
         Assert.Equal("read global memory memories-1.md", memory.Describe(TestWorkspace.Args(new { action = "read", scope = "global", file = "memories-1.md" }), _ws.Context));
     }
+
+    [Fact]
+    public async Task Memory_tool_refuses_calls_when_memory_setting_is_off()
+    {
+        _ws.Context.Settings.UserSettings.Memory = false;
+
+        string result = await _ws.Run(new Memory(), new { action = "save", scope = "workspace", title = "T", text = "Body" });
+
+        Assert.StartsWith("error: memory is turned off", result);
+        Assert.False(File.Exists(Path.Combine(MemoryStore.Folder(_ws.Session, MemoryScope.Workspace), MemoryStore.IndexFile)));
+    }
 }

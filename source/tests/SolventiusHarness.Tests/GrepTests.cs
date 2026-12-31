@@ -242,4 +242,25 @@ public class GrepTests : IDisposable
         Assert.DoesNotContain(".toolsignore", globSolv);
         Assert.DoesNotContain(".ignore", globPattern);
     }
+
+    [Fact]
+    public async Task Ripgrep_skips_fallback_ignored_folders_when_no_ignore_file_exists()
+    {
+        if (Ripgrep.Path is null)
+        {
+            Assert.Skip("rg not on PATH");
+        }
+        var junk = string.Join("\n", Enumerable.Repeat("needle in dep", 50));
+        for (int i = 0; i < 40; i++)
+        {
+            _ws.Write($"node_modules/pkg{i}/index.js", junk);
+        }
+        _ws.Write("src/app.cs", "const string s = \"needle in app\";\n");
+
+        var result = await _ws.Run(new Grep(), new { pattern = "needle" });
+
+        Assert.Contains("src/app.cs:1:", result);
+        Assert.DoesNotContain("node_modules/", result);
+        Assert.DoesNotContain("20000+", result);
+    }
 }

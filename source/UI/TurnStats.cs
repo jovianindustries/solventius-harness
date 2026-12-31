@@ -148,7 +148,7 @@ namespace SolventiusHarness.UI
         public static string FormatMs(double ms)
         {
             var inv = CultureInfo.InvariantCulture;
-            return ms < 1000 ? $"{Math.Round(ms).ToString(inv)} ms" : $"{(ms / 1000.0).ToString("0.0", inv)} s";
+            return Math.Round(ms) < 1000 ? $"{Math.Round(ms).ToString(inv)} ms" : $"{(ms / 1000.0).ToString("0.0", inv)} s";
         }
 
         public static (string Text, int? Percent) Context(Timings timings, int contextSize)

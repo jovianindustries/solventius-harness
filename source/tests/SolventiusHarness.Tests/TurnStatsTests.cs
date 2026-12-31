@@ -203,6 +203,7 @@ public class TurnStatsTests
     [InlineData(0, "0 ms")]
     [InlineData(42.4, "42 ms")]
     [InlineData(999.4, "999 ms")]
+    [InlineData(999.6, "1.0 s")]
     [InlineData(1000, "1.0 s")]
     [InlineData(1250, "1.3 s")]
     public void Format_ms_uses_ms_under_one_second_and_seconds_above(double ms, string expected)
@@ -221,5 +222,18 @@ public class TurnStatsTests
         stream.Text("hi");
 
         Assert.Equal(350, stream.FirstTokenMs);
+    }
+
+    [Fact]
+    public void Reply_stream_reset_start_excludes_retry_wait_from_ttft()
+    {
+        long now = 1000;
+        var stream = new ReplyStream(new FakeUi(), expandedReasoning: false, clock: () => now);
+        now = 6000;
+        stream.ResetStart();
+        now = 6250;
+        stream.Text("hi");
+
+        Assert.Equal(250, stream.FirstTokenMs);
     }
 }

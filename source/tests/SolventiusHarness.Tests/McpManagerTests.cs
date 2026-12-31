@@ -484,4 +484,42 @@ public class McpManagerTests
 
         Assert.Equal("Bearer raw-${OTHER}-value", expanded);
     }
+
+    [Fact]
+    public async Task StartAsync_throws_when_cancelled()
+    {
+        var (_, mcp) = Setup("slow");
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => mcp.StartAsync(TimeSpan.FromSeconds(5), cts.Token));
+    }
+
+    [Fact]
+    public async Task StartAsync_disposes_inflight_transport_when_cancelled_mid_connect()
+    {
+        var settings = new UserSettings();
+        settings.McpServers["slow"] = new McpServerConfig { Url = "http://localhost/slow" };
+        var fake = new FakeMcpServer();
+        var started = new TaskCompletionSource();
+        await using var mcp = new McpManager(settings)
+        {
+            TransportFactory = s =>
+            {
+                var transport = (FakeMcpTransport)fake.Connect(s);
+                transport.Delay = TimeSpan.FromSeconds(5);
+                started.TrySetResult();
+                return transport;
+            }
+        };
+        using var cts = new CancellationTokenSource();
+
+        var start = mcp.StartAsync(TimeSpan.FromSeconds(10), cts.Token);
+        await started.Task;
+        await Task.Delay(30, Ct);
+        cts.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => start);
+        Assert.True(fake.Last.Disposed);
+    }
 }

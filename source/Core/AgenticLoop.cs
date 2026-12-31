@@ -45,6 +45,7 @@ public class AgenticLoop
     private int _mcpVersion = -1;
     private bool _toolsRestricted;
     private int _disabledVersion = -1;
+    private bool _memoryEnabled;
     private List<TurnMetrics>? _headlessMetrics;
     private bool _lastTurnDone;
     private bool _stepLimitHit;
@@ -231,7 +232,7 @@ public class AgenticLoop
 
     private IReadOnlyList<ITool> CurrentTools => [.. AllowedBuiltIn, .. AllowedMcp, _toolSearch];
 
-    private IReadOnlyList<ITool> AllowedBuiltIn => [.. _toolsRegistry.Where(t => t is not ToolSearch && !_sessionData.ToolRemoved(t))];
+    private IReadOnlyList<ITool> AllowedBuiltIn => [.. _toolsRegistry.Where(t => t is not ToolSearch && !_sessionData.ToolRemoved(t) && (t is not Memory || _userSettings.Memory))];
 
     private IReadOnlyList<ITool> AllowedMcp => [.. (_mcp?.Tools ?? []).Where(t => !_sessionData.ToolRemoved(t))];
 
@@ -239,23 +240,35 @@ public class AgenticLoop
     {
         bool restrictedChanged = _sessionData.IsRestricted != _toolsRestricted;
         bool disabledChanged = _sessionData.DisabledTools.Version != _disabledVersion;
-        if (!restrictedChanged && !disabledChanged)
+        bool memoryChanged = _userSettings.Memory != _memoryEnabled;
+        if (!restrictedChanged && !disabledChanged && !memoryChanged)
         {
             return;
         }
         if (!ConversationStarted)
         {
             RefreshTools();
+            if (memoryChanged)
+            {
+                _chatRequest.Messages![0].Content = _systemPrompt.Build();
+            }
             return;
         }
         _toolsRestricted = _sessionData.IsRestricted;
         _disabledVersion = _sessionData.DisabledTools.Version;
+        _memoryEnabled = _userSettings.Memory;
         if (disabledChanged)
         {
             var disabled = _sessionData.DisabledTools.Sorted();
             _turn.ToolsNote = disabled.Count > 0
                 ? $"[harness] Disabled tools for this workspace: {string.Join(", ", disabled)}. Do not call them."
                 : "[harness] All workspace tools are enabled again.";
+        }
+        if (memoryChanged)
+        {
+            _turn.MemoryNote = _userSettings.Memory
+                ? "[harness] Memory is now on: you may use memory."
+                : "[harness] Memory is now off: do not call memory.";
         }
         IReadOnlyList<ITool> deferredNow = ToolSearch.Deferred(AllowedBuiltIn, AllowedMcp, _appState.ActiveModelConfig?.DeferToolsAbove ?? _userSettings.DeferToolsAbove);
         var currentCandidates = _sessionData.DeferredTools.Candidates.Select(t => t.Name).ToHashSet(StringComparer.Ordinal);
@@ -422,6 +435,7 @@ public class AgenticLoop
         _mcpVersion = _mcp?.Version ?? -1;
         _toolsRestricted = _sessionData.IsRestricted;
         _disabledVersion = _sessionData.DisabledTools.Version;
+        _memoryEnabled = _userSettings.Memory;
         var deferredTools = _sessionData.DeferredTools;
         deferredTools.TakeChanged();
         IReadOnlyList<ITool> deferred = ToolSearch.Deferred(AllowedBuiltIn, AllowedMcp, _appState.ActiveModelConfig?.DeferToolsAbove ?? _userSettings.DeferToolsAbove);
@@ -684,7 +698,7 @@ public class AgenticLoop
             _turn.AddUserMessage(ShowAgentResults(finished), []);
         }
         int imagesBefore = _turn.AddUserMessage(message, []);
-        if (!await RunUserTurnAsync())
+        if (!await RunUserTurnAsync(userTurn: false))
         {
             RollBackTurn(message, imagesBefore);
         }
@@ -739,7 +753,7 @@ public class AgenticLoop
             return due.Prompt;
         }
         _ui.StartTurn();
-        string next = _sessionData.Scheduler.Loop is { Interval: null } loop
+        string next = due.IsLoop && _sessionData.Scheduler.Loop is { Interval: null } loop
             ? $"\n\n[harness] This runs in a /loop. When done, call schedule_wakeup with delay_seconds and prompt \"{loop.Prompt}\" to run it again, or with stop: true when the loop has nothing left to do."
             : "";
         return $"[scheduled: {due.Reason}] {due.Prompt}{next}";
@@ -777,7 +791,62 @@ public class AgenticLoop
             _report.Info($"Sub-agent #{result.Number} ({result.Description}) finished.");
             _ui.ShowToolResult($"sub-agent #{result.Number} ({result.Description})", result.Text, ResultView.Summary);
         }
-        return string.Join("\n\n", results.Select(r => r.Message));
+        return FormatAgentResults(results, SubAgent.TotalResultCapFor(_models.ContextSize));
+    }
+
+    public static string FormatAgentResults(IReadOnlyList<AgentResult> results, int totalCap)
+    {
+        if (results.Count == 0)
+        {
+            return "";
+        }
+        int separators = (results.Count - 1) * 2;
+        int total = separators + results.Sum(r => r.Message.Length);
+        if (total <= totalCap)
+        {
+            return string.Join("\n\n", results.Select(r => r.Message));
+        }
+
+        const string cutSuffix = "\n[cut to fit context]";
+        int headers = separators + results.Sum(r => r.Message.Length - r.Text.Length);
+        int bodyBudget = Math.Max(results.Count * (cutSuffix.Length + 50), totalCap - headers);
+        int[] order = [.. Enumerable.Range(0, results.Count).OrderBy(i => results[i].Text.Length)];
+        int[] caps = new int[results.Count];
+        int remaining = bodyBudget;
+        for (int k = 0; k < order.Length; k++)
+        {
+            int idx = order[k];
+            int share = remaining / (order.Length - k);
+            if (results[idx].Text.Length <= share)
+            {
+                caps[idx] = results[idx].Text.Length;
+                remaining -= results[idx].Text.Length;
+            }
+            else
+            {
+                for (int j = k; j < order.Length; j++)
+                {
+                    caps[order[j]] = remaining / (order.Length - k);
+                }
+                break;
+            }
+        }
+
+        var parts = new string[results.Count];
+        for (int i = 0; i < results.Count; i++)
+        {
+            AgentResult r = results[i];
+            if (r.Text.Length <= caps[i])
+            {
+                parts[i] = r.Message;
+            }
+            else
+            {
+                int take = Math.Max(0, caps[i] - cutSuffix.Length);
+                parts[i] = $"Sub-agent #{r.Number} ({r.Description}) finished. Its result:\n{r.Text[..take]}{cutSuffix}";
+            }
+        }
+        return string.Join("\n\n", parts);
     }
 
     private async Task StartSessionAsync(CancellationToken ct)
@@ -1095,16 +1164,7 @@ public class AgenticLoop
                 return false;
             }
 
-            Message reply = response.Choices![0].Message!;
-            if (!string.IsNullOrEmpty(reply.ReasoningContent) && !_sender.ReasoningShown)
-            {
-                _ui.ShowReasoning(reply.ReasoningContent, _userSettings.ShowReasoning);
-            }
-
-            _ui.ShowReply(reply.Content ?? "");
-            WarnIfCutOff(response);
-            _compaction.Timings = (response.Timings ?? Compaction.FromUsage(response.Usage))!;
-            _ui.ShowStats(WithTtft(_compaction.Timings, _sender.LastFirstTokenMs), _models.ContextSize);
+            Message reply = ShowResponse(response);
             _chatRequest.Messages!.Add(ToolCalls.WithValidArguments(reply));
 
             if (reply.ToolCalls is not { Count: > 0 })
@@ -1271,18 +1331,24 @@ public class AgenticLoop
             return false;
         }
 
-        Message lastReply = lastResponse.Choices![0].Message!;
-        if (!string.IsNullOrEmpty(lastReply.ReasoningContent) && !_sender.ReasoningShown)
-        {
-            _ui.ShowReasoning(lastReply.ReasoningContent, _userSettings.ShowReasoning);
-        }
-        _ui.ShowReply(lastReply.Content ?? "");
-        WarnIfCutOff(lastResponse);
-        _compaction.Timings = (lastResponse.Timings ?? Compaction.FromUsage(lastResponse.Usage))!;
-        _ui.ShowStats(WithTtft(_compaction.Timings, _sender.LastFirstTokenMs), _models.ContextSize);
+        Message lastReply = ShowResponse(lastResponse);
         _chatRequest.Messages.Add(lastReply.ToolCalls is { Count: > 0 } ? lastReply with { ToolCalls = null, ResponseItems = WithoutCalls(lastReply.ResponseItems) } : lastReply);
 
         return true;
+    }
+
+    private Message ShowResponse(ChatResponse response)
+    {
+        Message reply = response.Choices![0].Message!;
+        if (!string.IsNullOrEmpty(reply.ReasoningContent) && !_sender.ReasoningShown)
+        {
+            _ui.ShowReasoning(reply.ReasoningContent, _userSettings.ShowReasoning);
+        }
+        _ui.ShowReply(reply.Content ?? "");
+        WarnIfCutOff(response);
+        _compaction.Timings = (response.Timings ?? Compaction.FromUsage(response.Usage))!;
+        _ui.ShowStats(WithTtft(_compaction.Timings, _sender.LastFirstTokenMs), _models.ContextSize);
+        return reply;
     }
 
     private static Timings? WithTtft(Timings? timings, double? ttftMs)
@@ -1317,9 +1383,10 @@ public class AgenticLoop
 
     private void WarnIfCutOff(ChatResponse response)
     {
-        if (response.Choices?[0].FinishReason is "length" or "max_tokens")
+        bool cutOff = response.Choices?[0].FinishReason is "length" or "max_tokens";
+        _turn.CutOff = cutOff;
+        if (cutOff)
         {
-            _turn.CutOff = true;
             _ui.ShowWarning(Warning.ReplyCutOff(_chatRequest.MaxTokens).Message);
         }
     }

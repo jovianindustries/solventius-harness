@@ -8,7 +8,28 @@ Versions follow [Semantic Versioning](https://semver.org/); before 1.0 any relea
 ### Added
 
 - Turn stats now show prompt prefill time (`prefill`) from local server timings or streaming time-to-first-token (`ttft`) when server prefill time is absent, plus cache hit percentage next to cached prompt tokens (`cached N (X%)`).
-- Footer now shows the last turn's prompt cache hit rate (`cache X%`, highlighted in yellow when below 50%) next to the context bar, clearing on reset or context estimate.
+- Footer and Web UI header now show the last turn's prompt cache hit rate (`cache X%`, highlighted in yellow when below 50%) next to the context indicator, clearing on reset or context estimate.
+- `edit_file` now accepts an optional `edits` array of `{old_string, new_string}` pairs to apply several non-overlapping changes to one file atomically in a single call, with multi-hunk diff previews in both terminal and Web UI.
+- Terminal `edit_file` diff previews now highlight the exact changed substring inside paired removed/added lines and show real file line numbers in the gutter.
+- Built-in skill `html-preview`: creates a temporary self-contained HTML page in `.solv/temp/` with a one-click **Copy formatted** button and opens it in your default browser; triggers automatically when asking for browser previews or documentation to copy-paste into non-Markdown wikis.
+
+### Changed
+
+- Startup now runs old log and session history cleanup in the background alongside MCP server connection and terminal setup, and handles headless budget cancellation cleanly during MCP startup.
+
+### Fixed
+
+- Prompt-injection URL trust (`KnownUrls`) now records URLs only from user messages and successful `web_fetch`/`web_search` results (both live and on `--resume`), so error messages or model-written files can no longer whitelist made-up exfiltration URLs.
+- `use_skill` now enforces `.solv/.ignore` on workspace skill files (`SKILL.md` and extra files).
+- Auto mode shell allow-list now rejects wildcards (`*`, `?`, `[`) on listing commands, rejects `git` auto-allow when `.git/config` contains non-allowlisted/executable settings (such as `core.fsmonitor`, `diff.external`, or `[include]`) or `.git` file indirection, and requires confirmation for `git status`/`diff`/`log`/`show` when `.solv/.ignore` has block rules.
+- `grep` with `rg` now passes the fallback ignore folders (`node_modules`, `bin`, `obj`, …) when the workspace has no ignore files, preventing ignored matches from exhausting the 20,000-match cap or 10 s timeout.
+- `edit_file` now preserves existing per-line LF/CRLF endings on untouched lines instead of converting mixed-ending files to all CRLF.
+- Unreadable `.solv/.toolsignore` files now keep previously disabled tools instead of clearing them, and turning `memory` off (at start or mid-conversation) now rejects `memory` calls without prompting and notifies the model.
+- Complete replies after a cut-off tool-call step now clear the cut-off flag, preventing false cut-off notes and extra headless continuations.
+- Cron jobs firing during a dynamic `/loop` no longer receive the `/loop` continuation instruction, while reworded dynamic loop wakeups keep it.
+- Rolling back a failed first turn after a mid-turn save now removes the empty saved session file instead of leaving rolled-back steps on disk.
+- A classifier timeout during a slow model load now asks for that command instead of disabling the classifier until restart.
+- Auto-compaction now runs normally on the next turn after `/compact`, combined sub-agent results are capped to fit the context, and model-scheduled prompts no longer reset the per-turn sub-agent limit.
 
 ## [0.22.1] - 2026-12-31
 

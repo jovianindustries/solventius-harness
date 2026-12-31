@@ -4046,4 +4046,99 @@ public class AgenticLoopTests : IDisposable
 
         Assert.True(_ws.Session.KnownUrls.Contains("https://docs.example.com/guide"));
     }
+
+    [Fact]
+    public async Task Cut_off_tool_call_followed_by_complete_reply_clears_cut_off_flag()
+    {
+        _ws.Write("a.txt", "hello");
+        _server.ReplyRaw("""{"choices":[{"finish_reason":"length","message":{"role":"assistant","content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"a.txt\"}"}}]}}]}""")
+            .ReplyRaw("""{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"all done"}}]}""")
+            .Reply("second");
+
+        await Run(new FakeUi("first", "next"), stream: false);
+
+        string secondTurnUser = (string)_server.MessagesOf(2)[^1]!["content"]!;
+        Assert.Equal("next", secondTurnUser);
+    }
+
+    [Fact]
+    public async Task Headless_cut_off_tool_call_followed_by_complete_reply_does_not_continue()
+    {
+        _ws.Write("a.txt", "hello");
+        _ws.Session.Headless = HeadlessOptions.Parse(["--prompt", "first"], () => "").Options;
+        _ws.Session.SetSessionMode(SessionMode.Auto);
+        _server.ReplyRaw("""{"choices":[{"finish_reason":"length","message":{"role":"assistant","content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"a.txt\"}"}}]}}]}""")
+            .ReplyRaw("""{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"all done"}}]}""")
+            .Reply("should not be sent");
+        var settings = new HarnessSettings
+        {
+            UserSettings = new UserSettings
+            {
+                UserModels = [new ModelConfig { Id = "fake", Endpoint = _server.Endpoint, ContextSize = 40960 }],
+                SystemPrompt = "You are a test.",
+                RequestTimeout = 30,
+                Stream = false
+            },
+            AppState = new AppState { ActiveModel = "fake" }
+        };
+        var loop = new AgenticLoop(settings, _ws.Session, [new ReadFile()], new FakeUi(), new Logger.Logger(), new CommandHandler(settings, _ws.Session));
+        using var budget = new HeadlessBudget(TimeSpan.FromSeconds(30));
+
+        var result = await loop.RunHeadlessAsync("first", budget);
+
+        Assert.True(result.Done);
+        Assert.False(result.CutOff);
+        Assert.Equal("all done", result.Answer);
+        Assert.Equal(2, _server.Requests.Count);
+    }
+
+    [Fact]
+    public async Task Turning_memory_off_mid_conversation_rejects_memory_calls_without_asking()
+    {
+        _server.Reply("first")
+            .CallTool("memory", new { action = "save", scope = "workspace", title = "Secret", text = "nope" })
+            .Reply("ok");
+        var settings = new HarnessSettings
+        {
+            UserSettings = new UserSettings
+            {
+                UserModels = [new ModelConfig { Id = "fake", Endpoint = _server.Endpoint, ContextSize = 40960 }],
+                SystemPrompt = "You are a test.",
+                RequestTimeout = 30,
+                Memory = true
+            },
+            AppState = new AppState { ActiveModel = "fake" }
+        };
+        var ui = new FakeUi("hello", "remember this") { ConfirmAnswer = true };
+        ui.BeforeInput = input =>
+        {
+            if (input == "remember this")
+            {
+                settings.UserSettings.Memory = false;
+            }
+        };
+        _ws.Session.SetSessionMode(SessionMode.Manual);
+        var loop = new AgenticLoop(settings, _ws.Session, [new ReadFile(), new Memory()], ui, new Logger.Logger(), new CommandHandler(settings, _ws.Session));
+
+        Assert.Equal("", await loop.ExecuteLoop(TestContext.Current.CancellationToken));
+
+        Assert.Empty(ui.Confirms);
+        Assert.Contains("Memory is now off", (string)_server.MessagesOf(1)[^1]!["content"]!);
+        Assert.StartsWith("error: unknown tool 'memory'", (string)_server.MessagesOf(2)[^1]!["content"]!);
+        Assert.Empty(MemoryStore.Index(MemoryStore.Folder(_ws.Session, MemoryScope.Workspace)));
+    }
+
+    [Fact]
+    public async Task First_turn_rollback_after_mid_turn_save_deletes_the_session_file()
+    {
+        _ws.Write("a.txt", "hello");
+        var store = new SessionStore(Path.Combine(_ws.Root, ".solv", "history"));
+        _ws.Session.History = store;
+        _server.CallTool("read_file", new { path = "a.txt" }).Fail(400, "bad request");
+
+        await Run(new FakeUi("read a.txt"));
+
+        Assert.Empty(store.List());
+        Assert.False(File.Exists(store.PathOf(_ws.Session.SessionId!)));
+    }
 }

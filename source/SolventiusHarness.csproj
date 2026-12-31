@@ -31,6 +31,7 @@
     <EmbeddedResource Include="Core/Skills/init/SKILL.md" LogicalName="SolventiusHarness.Skills.init.SKILL.md" />
     <EmbeddedResource Include="Core/Skills/code-review/SKILL.md" LogicalName="SolventiusHarness.Skills.code-review.SKILL.md" />
     <EmbeddedResource Include="Core/Skills/pdf/SKILL.md" LogicalName="SolventiusHarness.Skills.pdf.SKILL.md" />
+    <EmbeddedResource Include="Core/Skills/html-preview/SKILL.md" LogicalName="SolventiusHarness.Skills.html-preview.SKILL.md" />
     <EmbeddedResource Include="CHANGELOG.md" LogicalName="SolventiusHarness.CHANGELOG.md" />
   </ItemGroup>
   <ItemGroup>

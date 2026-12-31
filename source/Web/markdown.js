@@ -191,7 +191,7 @@ function editView(path, language, diff) {
   let added = 0, removed = 0;
   const body = diff.split("\n").map(l => {
     const mark = l[0], text = l.slice(1);
-    if (mark === "…") return '<span class="dl dgap">  … ' + escapeHtml(text) + " unchanged</span>";
+    if (mark === "…") return '<span class="dl dgap">' + (text ? "  … " + escapeHtml(text) + " unchanged" : "  ···") + "</span>";
     const cls = mark === "+" ? (added++, "dadd") : mark === "-" ? (removed++, "ddel") : "";
     return '<span class="dl ' + cls + '"><span class="dm">' + (mark === " " ? " " : mark) + " </span>" + highlight(text, language)[0] + "</span>";
   }).join("\n");

@@ -390,4 +390,34 @@ public class ClassifierTests
         Assert.True(target.AllowConcurrent);
         Assert.Null(classifier.TakeWarning());
     }
+
+    [Fact]
+    public async Task Classifier_timeout_asks_without_disabling_the_classifier()
+    {
+        using var server = new FakeModelServer();
+        server.Reply("ALLOW: late", TimeSpan.FromSeconds(2)).Reply("ALLOW: safe");
+        var settings = new HarnessSettings
+        {
+            UserSettings = new UserSettings
+            {
+                ClassifierModel = "small",
+                UserModels = [new ModelConfig { Id = "small", Endpoint = server.Endpoint }]
+            }
+        };
+        var classifier = new Classifier(new Backend.ModelCatalog(settings), settings.UserSettings, new SessionUsage(), new Logger.Logger())
+        {
+            CheckTimeout = TimeSpan.FromMilliseconds(150)
+        };
+
+        var first = await classifier.CheckShellAsync("echo a > a.txt", "make a", "ws", null, new Backend.LlamaSwap(), "big", TestContext.Current.CancellationToken);
+
+        Assert.False(first.Allow);
+        Assert.Contains("timed out", first.Reason);
+        Assert.Null(classifier.TakeWarning());
+
+        classifier.CheckTimeout = TimeSpan.FromSeconds(5);
+        var second = await classifier.CheckShellAsync("echo b > b.txt", "make b", "ws", null, new Backend.LlamaSwap(), "big", TestContext.Current.CancellationToken);
+
+        Assert.True(second.Allow);
+    }
 }

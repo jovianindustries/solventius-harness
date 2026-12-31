@@ -36,7 +36,6 @@ public sealed class DisabledTools
     public string? Load(string? workspaceRoot)
     {
         List<string> names = [];
-        string? problem = null;
         if (workspaceRoot != null)
         {
             string path = PathIn(workspaceRoot);
@@ -49,7 +48,7 @@ public sealed class DisabledTools
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
-                problem = $"Could not read {path}: {e.Message}. No tool is turned off.";
+                return $"Could not read {path}: {e.Message}. Existing disabled tools were kept.";
             }
         }
         lock (_lock)
@@ -58,7 +57,7 @@ public sealed class DisabledTools
             _names.UnionWith(names);
             _version++;
         }
-        return problem;
+        return null;
     }
 
     public string? Set(string workspaceRoot, IEnumerable<string> names, bool disabled)

@@ -161,7 +161,6 @@ public sealed class SubAgentLauncher(
             string where = $"{target.Model}{(onClassifier ? " (classifier model)" : "")}";
             log.LogInfo($"{label} started on {where}{(preApproved ? ", approvals allowed" : "")}");
             ui.ShowInfo($"Started {label} on {where}.");
-            log.LogInfo($"Started {label} on {where}.");
             string wait = ui.CanWake
                 ? "Do not wait for it or check on it: go on with other work, or end your turn and tell the user it is running."
                 : "Do not wait for it or check on it: go on with other work, or end your turn and tell the user it is running and that its result reaches you with their next message.";

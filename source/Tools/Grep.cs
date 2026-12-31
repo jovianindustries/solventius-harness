@@ -222,7 +222,8 @@ public class Grep : ITool
         bool walkDone = false;
         try
         {
-            found = await Ripgrep.SearchAsync(exe, start, pattern, regex != null, comparison == StringComparison.OrdinalIgnoreCase, MaxCounted, MaxFileBytes, SearchTimeout, ct, Filters.AlwaysIgnored);
+            IEnumerable<string> excluded = context.Ignores?.UsesFallback == true ? Filters.Ignored : Filters.AlwaysIgnored;
+            found = await Ripgrep.SearchAsync(exe, start, pattern, regex != null, comparison == StringComparison.OrdinalIgnoreCase, MaxCounted, MaxFileBytes, SearchTimeout, ct, excluded);
             if (found != null && !walk.IsCompleted)
             {
                 await Task.WhenAny(walk, Task.Delay(TimeSpan.FromSeconds(1), ct));

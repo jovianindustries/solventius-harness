@@ -89,7 +89,9 @@ namespace SolventiusHarness.UI
         public static readonly string DiffHeader = "grey bold";
         public static readonly int DiffContextLines = 1;
         public static readonly string DiffAddedBackground = "#16301c";
+        public static readonly string DiffAddedEmphasis = "#245c34";
         public static readonly string DiffRemovedBackground = "#3a1a1d";
+        public static readonly string DiffRemovedEmphasis = "#6e252c";
         public static readonly string LineNumber = "#5c6370";
 
         public static readonly string SyntaxKeyword = "#c678dd";

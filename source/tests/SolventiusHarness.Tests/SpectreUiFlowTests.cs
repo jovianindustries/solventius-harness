@@ -258,4 +258,22 @@ public sealed class SpectreUiFlowTests : IDisposable
             dir.Delete();
         }
     }
+
+    [Fact]
+    public void Replay_preserves_edit_line_numbers_after_file_changes()
+    {
+        using var ws = new TestWorkspace();
+        ws.Write("app.cs", "line1\nline2\nvar a = 1;\n");
+        WithEditor(new LineEditorOptions { Mode = () => SessionMode.Manual, Workspace = () => ws.Root });
+        var args = """{"path":"app.cs","old_string":"var a = 1;","new_string":"var a = 2;"}""";
+
+        _ui.ShowToolCall("edit_file", args);
+        Assert.Contains("3 - ", _output.ToString());
+
+        ws.Write("app.cs", "line1\nline2\nvar a = 2;\n");
+        ClearOutput();
+        _ui.Replay();
+
+        Assert.Contains("3 - ", _output.ToString());
+    }
 }

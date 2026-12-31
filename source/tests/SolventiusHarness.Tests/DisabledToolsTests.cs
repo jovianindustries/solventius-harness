@@ -262,4 +262,20 @@ public class DisabledToolsTests : IDisposable
         Assert.True(WorkspaceIgnores.BlocksPath(_ws.Root, FilePath));
         Assert.True(_ws.Context.IsBlockedPath(".solv/.toolsignore"));
     }
+
+    [Fact]
+    public void Unreadable_toolsignore_keeps_existing_disabled_tools()
+    {
+        var disabled = new DisabledTools();
+        disabled.Set(_ws.Root, ["run_shell"], true);
+        using var locked = new FileStream(FilePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+
+        string? warning = disabled.Load(_ws.Root);
+
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.NotNull(warning);
+            Assert.True(disabled.Contains("run_shell"));
+        }
+    }
 }

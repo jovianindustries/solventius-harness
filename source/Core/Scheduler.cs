@@ -7,13 +7,13 @@ public sealed class Scheduler
     public const int MaxCronJobs = 20;
     public static readonly TimeSpan MaxInterval = TimeSpan.FromDays(365);
 
-    public sealed record Wakeup(DateTime Due, string Prompt, string Reason, bool FromTool = false);
+    public sealed record Wakeup(DateTime Due, string Prompt, string Reason, bool FromTool = false, bool IsLoop = false);
 
     public sealed record LoopJob(TimeSpan? Interval, string Prompt, DateTime? Next);
 
     public sealed record CronJob(string Id, CronExpression Expression, string Prompt, bool Recurring, DateTime Next, bool FromTool = false);
 
-    public sealed record Due(string Prompt, string Reason, bool FromTool = false);
+    public sealed record Due(string Prompt, string Reason, bool FromTool = false, bool IsLoop = false);
 
     private readonly Lock _lock = new();
     private readonly List<CronJob> _cron = [];
@@ -82,12 +82,12 @@ public sealed class Scheduler
         }
     }
 
-    public DateTime SetWakeup(TimeSpan delay, string prompt, string reason, bool fromTool = false)
+    public DateTime SetWakeup(TimeSpan delay, string prompt, string reason, bool fromTool = false, bool isLoop = false)
     {
         lock (_lock)
         {
             var due = Clock() + delay;
-            _wakeup = new Wakeup(due, prompt, reason, fromTool);
+            _wakeup = new Wakeup(due, prompt, reason, fromTool, isLoop);
             Signal();
             return due;
         }
@@ -176,7 +176,7 @@ public sealed class Scheduler
             if (_wakeup is { } wakeup && wakeup.Due <= now)
             {
                 _wakeup = null;
-                return new Due(wakeup.Prompt, wakeup.Reason, wakeup.FromTool);
+                return new Due(wakeup.Prompt, wakeup.Reason, wakeup.FromTool, wakeup.IsLoop);
             }
             if (_loop is { Interval: { } every, Next: { } next } loop && next <= now)
             {

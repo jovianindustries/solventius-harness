@@ -503,4 +503,37 @@ public class SchedulerLoopTests : IDisposable
         Assert.Contains(ui.Infos, i => i.Contains("Careful: in Auto mode each run acts without asking."));
         Assert.False(_ws.Session.Scheduler.HasWork);
     }
+
+    [Fact]
+    public async Task Cron_during_dynamic_loop_does_not_get_loop_note_and_reworded_wakeup_keeps_it()
+    {
+        var now = new DateTime(2026, 6, 1, 10, 0, 0);
+        var scheduler = _ws.Session.Scheduler;
+        scheduler.Clock = () => _server.Requests.Count switch
+        {
+            < 2 => now,
+            2 => now.AddMinutes(1),
+            _ => now.AddHours(2)
+        };
+
+        _server.CallTool("schedule_wakeup", new { delay_seconds = 3600, prompt = "check logs again", reason = "next check" })
+            .Reply("scheduled")
+            .Reply("cron done")
+            .Reply("loop done");
+
+        var ui = new FakeUi("/loop watch the logs")
+        {
+            BeforeInput = _ => scheduler.AddCron(CronExpression.Parse("1 10 * * *", out _)!, "daily cron task", recurring: false, fromTool: true)
+        };
+        await Run(ui);
+
+        string cronPrompt = (string)_server.MessagesOf(2)[^1]!["content"]!;
+        Assert.Contains("daily cron task", cronPrompt);
+        Assert.DoesNotContain("This runs in a /loop", cronPrompt);
+
+        string wakeupPrompt = (string)_server.MessagesOf(3)[^1]!["content"]!;
+        Assert.Contains("check logs again", wakeupPrompt);
+        Assert.Contains("This runs in a /loop", wakeupPrompt);
+        Assert.Contains("prompt \"watch the logs\"", wakeupPrompt);
+    }
 }

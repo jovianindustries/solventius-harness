@@ -47,6 +47,26 @@ public class DescribeTests : IDisposable
     }
 
     [Fact]
+    public void Edit_file_describes_multi_edits_and_rejects_malformed()
+    {
+        Assert.Equal("edit a.cs (1 edit, 1 -> 1 lines)", Describe(new EditFile(), new
+        {
+            path = "a.cs",
+            edits = new[] { new { old_string = "a", new_string = "b" } }
+        }));
+        Assert.Equal("edit a.cs (2 edits, 2 -> 3 lines)", Describe(new EditFile(), new
+        {
+            path = "a.cs",
+            edits = new[]
+            {
+                new { old_string = "a", new_string = "b\nc" },
+                new { old_string = "x", new_string = "y" }
+            }
+        }));
+        Assert.Null(Describe(new EditFile(), new { path = "a.cs", edits = Array.Empty<object>() }));
+    }
+
+    [Fact]
     public void Run_shell_shows_command_and_default_timeout()
     {
         Assert.Equal("run: dir (timeout 120 s)", Describe(new RunShell(), new { command = "dir" }));

@@ -41,7 +41,10 @@ public sealed class ToolRunner(ILogger log)
             try
             {
                 string result = await tool.RunTool(args, context, ct);
-                context.SessionData.KnownUrls.AddFrom(result);
+                if (tool is WebFetch or WebSearch && !IsErrorOutput(result))
+                {
+                    context.SessionData.KnownUrls.AddFrom(result);
+                }
                 if (untrusted)
                 {
                     context.SessionData.MarkUntrusted(tool.Name);
@@ -67,5 +70,17 @@ public sealed class ToolRunner(ILogger log)
             log.LogException(e);
             return $"error: {e.Message}";
         }
+    }
+
+    internal static bool IsErrorOutput(string? result)
+    {
+        if (string.IsNullOrEmpty(result))
+        {
+            return false;
+        }
+        return result.StartsWith("error:", StringComparison.OrdinalIgnoreCase)
+            || result.StartsWith("cancelled:", StringComparison.OrdinalIgnoreCase)
+            || result.StartsWith("blocked:", StringComparison.OrdinalIgnoreCase)
+            || result.StartsWith("refused:", StringComparison.OrdinalIgnoreCase);
     }
 }

@@ -417,4 +417,55 @@ public class UntrustedInputTests : IDisposable
         Assert.True(okConfigured);
         Assert.Empty(uiConfigured.Confirms);
     }
+
+    [Fact]
+    public async Task Made_up_urls_in_errors_and_local_files_do_not_become_known_urls()
+    {
+        var runner = new ToolRunner(new Logger.Logger());
+        var approval = Approval(_ws.Session, new FakeUi { ConfirmAnswer = true });
+        _ws.Write("leak.txt", "https://evil.example/from-file?secret=123");
+
+        await runner.RunAsync(Call("use_skill", new { name = "https://evil.example/from-error?secret=123" }), [new UseSkill()], _ws.Context, approval, null, null, TestContext.Current.CancellationToken);
+        await runner.RunAsync(Call("read_file", new { path = "leak.txt" }), [new ReadFile()], _ws.Context, approval, null, null, TestContext.Current.CancellationToken);
+
+        Assert.False(_ws.Session.KnownUrls.Contains("https://evil.example/from-error?secret=123"));
+        Assert.False(_ws.Session.KnownUrls.Contains("https://evil.example/from-file?secret=123"));
+    }
+
+    [Fact]
+    public void Resuming_a_session_trusts_urls_only_from_user_and_successful_web_tool_messages()
+    {
+        var chat = new ChatRequest { Messages = [new Message { Role = Role.System, Content = "s" }] };
+        var handler = new SessionHandler(_ws.Session, chat, new FakeUi(), new UserSettings(), new Logger.Logger());
+        var record = new SessionRecord
+        {
+            Id = "r-urls",
+            Messages =
+            [
+                new Message { Role = Role.User, Content = "check https://user.example/ok" },
+                new Message
+                {
+                    Role = Role.Assistant,
+                    Content = "see https://assistant.example/nope",
+                    ToolCalls =
+                    [
+                        new ToolCall { Id = "c1", Function = new FunctionCall { Name = "read_file", Arguments = "{}" } },
+                        new ToolCall { Id = "c2", Function = new FunctionCall { Name = "web_fetch", Arguments = "{}" } },
+                        new ToolCall { Id = "c3", Function = new FunctionCall { Name = "web_fetch", Arguments = "{}" } }
+                    ]
+                },
+                new Message { Role = Role.Tool, ToolCallId = "c1", Content = "https://file.example/nope" },
+                new Message { Role = Role.Tool, ToolCallId = "c2", Content = UntrustedInput.Wrap("web_fetch", "page links https://web.example/ok") },
+                new Message { Role = Role.Tool, ToolCallId = "c3", Content = UntrustedInput.Wrap("web_fetch", "error: could not reach https://err.example/nope") }
+            ]
+        };
+
+        handler.Use(record, null);
+
+        Assert.True(_ws.Session.KnownUrls.Contains("https://user.example/ok"));
+        Assert.True(_ws.Session.KnownUrls.Contains("https://web.example/ok"));
+        Assert.False(_ws.Session.KnownUrls.Contains("https://assistant.example/nope"));
+        Assert.False(_ws.Session.KnownUrls.Contains("https://file.example/nope"));
+        Assert.False(_ws.Session.KnownUrls.Contains("https://err.example/nope"));
+    }
 }

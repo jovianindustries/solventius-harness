@@ -908,4 +908,32 @@ public class WebIdleTests
         Assert.Equal("second-held", await ui.ReadInputAsync(SessionMode.Auto, TestContext.Current.CancellationToken));
         Assert.Equal("arrived-during-ask", await ui.ReadInputAsync(SessionMode.Auto, TestContext.Current.CancellationToken));
     }
+
+    [Fact]
+    public void Context_event_includes_cache_percent_and_clears_on_context_reset()
+    {
+        var ui = new WebUi();
+        ui.ShowStats(new Timings { PromptN = 100, CacheN = 900, PredictedN = 50 }, 4096);
+
+        Assert.Equal(90, WebEvents.Last(ui, "context").GetProperty("cachePercent").GetInt32());
+
+        ui.ShowContext(200, 4096);
+
+        Assert.Equal(System.Text.Json.JsonValueKind.Null, WebEvents.Last(ui, "context").GetProperty("cachePercent").ValueKind);
+    }
+
+    [Fact]
+    public void Edit_preview_supports_multi_edit_arguments()
+    {
+        var args = """{"path":"a.cs","edits":[{"old_string":"int a = 1;","new_string":"int a = 2;"},{"old_string":"int b = 3;","new_string":"int b = 4;"}]}""";
+
+        var (language, diff) = WebUi.EditPreview("edit_file", args);
+
+        Assert.Equal("cs", language);
+        Assert.NotNull(diff);
+        Assert.Contains("-int a = 1;", diff);
+        Assert.Contains("+int a = 2;", diff);
+        Assert.Contains("-int b = 3;", diff);
+        Assert.Contains("+int b = 4;", diff);
+    }
 }

@@ -121,7 +121,14 @@ public class SystemPrompt
         prompt.Append(HandoffText());
         if (UseSkills)
         {
-            prompt.Append(_sessionData.Skills.PromptList(_contextSize));
+            string skillsList = _sessionData.Skills.PromptList(_contextSize);
+            prompt.Append(skillsList);
+            if (skillsList.Length > 0
+                && _sessionData.Skills.Find("html-preview") is not null
+                && !_sessionData.Skills.DroppedFromPrompt.Contains("html-preview", StringComparer.OrdinalIgnoreCase))
+            {
+                prompt.Append("\n- When the user asks for documentation, guides, or tables to copy-paste into wikis or rich-text editors without Markdown support (such as Confluence, SharePoint, Word, or Google Docs), or asks for a browser preview, call use_skill with html-preview first.");
+            }
         }
         if (_sessionData.Headless != null)
         {

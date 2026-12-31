@@ -14,6 +14,7 @@ public class Classifier
     public const string Off = "off";
     public static readonly TimeSpan Timeout = TimeSpan.FromSeconds(60);
     public static readonly TimeSpan WarmUpTimeout = TimeSpan.FromMinutes(5);
+    public TimeSpan CheckTimeout { get; set; } = Timeout;
     private const int MaxRequestLength = 4000;
     public const int MaxCommandLength = 4000;
     private const int MaxTitleRequestLength = 2000;
@@ -163,10 +164,14 @@ public class Classifier
         }
         if (SecondModel(sessionModel, sessionHttp, sessionInference) is { } second)
         {
-            (ShellVerdict? verdict, string? error) = await SendCheckAsync(second, command, userRequest, workspace, ct);
+            (ShellVerdict? verdict, string? error, bool timedOut) = await SendCheckAsync(second, command, userRequest, workspace, ct);
             if (verdict != null)
             {
                 return verdict;
+            }
+            if (timedOut)
+            {
+                return new ShellVerdict(false, "classifier timed out (may still be loading)");
             }
             Fail(error ?? "no reply");
         }
@@ -183,34 +188,40 @@ public class Classifier
         {
             return new ShellVerdict(false, "no classifier model");
         }
-        (ShellVerdict? sessionVerdict, string? sessionError) = await SendCheckAsync(new ClassifierTarget(sessionHttp, sessionInference, sessionModel), command, userRequest, workspace, ct);
+        (ShellVerdict? sessionVerdict, string? sessionError, _) = await SendCheckAsync(new ClassifierTarget(sessionHttp, sessionInference, sessionModel), command, userRequest, workspace, ct);
         return sessionVerdict ?? new ShellVerdict(false, $"classifier failed: {sessionError ?? "no reply"}");
     }
 
-    private async Task<(ShellVerdict? Verdict, string? Error)> SendCheckAsync(ClassifierTarget target, string command, string? userRequest, string? workspace, CancellationToken ct)
+    private async Task<(ShellVerdict? Verdict, string? Error, bool TimedOut)> SendCheckAsync(ClassifierTarget target, string command, string? userRequest, string? workspace, CancellationToken ct)
     {
         var request = BuildRequest(target.Model, command, userRequest, workspace);
         try
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(Timeout);
+            timeout.CancelAfter(CheckTimeout);
             ChatResult result = await target.Inference.SendChatAsync(target.Http, request, null, timeout.Token);
             if (result.Response == null)
             {
-                return (null, result.Error ?? "no reply");
+                bool timedOut = result.Exception is OperationCanceledException || result.Error == BackendHttp.TimedOut;
+                return (null, result.Error ?? "no reply", timedOut);
             }
             _usage.Add(target.Model, result.Response.Usage);
             Choice? choice = result.Response.Choices?.FirstOrDefault();
-            return (Parse(choice?.Message?.Content, choice?.FinishReason), null);
+            return (Parse(choice?.Message?.Content, choice?.FinishReason), null, false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             throw;
         }
+        catch (OperationCanceledException)
+        {
+            _log.LogInfo($"classifier check timed out after {CheckTimeout.TotalSeconds:0.#} s");
+            return (null, "classifier timed out", true);
+        }
         catch (Exception e)
         {
             _log.LogException(e);
-            return (null, e.Message);
+            return (null, e.Message, false);
         }
     }
 

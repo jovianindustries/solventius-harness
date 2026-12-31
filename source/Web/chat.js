@@ -152,6 +152,8 @@ function resetChatState() {
   if (typeof clearSentImages === "function") clearSentImages();
   $("ctx").textContent = "";
   $("ctx").className = "";
+  $("cache").textContent = "";
+  $("cache").className = "";
   $("lastStats").textContent = "";
   questionMark();
 }
@@ -248,6 +250,14 @@ function render(e) {
       const c = $("ctx");
       c.textContent = e.text;
       c.className = e.percent >= 90 ? "full" : e.percent >= 70 ? "warn" : "";
+      const cache = $("cache");
+      if (e.cachePercent != null) {
+        cache.textContent = "cache " + e.cachePercent + "%";
+        cache.className = e.cachePercent < 50 ? "warn" : "";
+      } else {
+        cache.textContent = "";
+        cache.className = "";
+      }
       break;
     }
     case "confirm": {

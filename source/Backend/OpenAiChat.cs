@@ -119,6 +119,7 @@ internal static class OpenAiChat
             {
                 StreamOptionsRejected.Add(key);
             }
+            (stream as ReplyStream)?.ResetStart();
             result = await PostAsync(httpClient, path, streamed with { StreamOptions = null }, ct, configure, new OpenAiStream(stream));
         }
         return result;

@@ -88,4 +88,64 @@ public class ReviewFixesTests : IDisposable
 
         Assert.True(_ws.Context.TargetsGlobalSkills(@"\\?\" + Path.Combine(_ws.Session.GlobalSkillsFolder, "g", "SKILL.md")));
     }
+
+    [Fact]
+    public async Task Global_skill_multi_edit_includes_all_edits_in_confirmation_preview()
+    {
+        var ui = new FakeUi { ConfirmAnswer = false };
+        var approval = new ToolApproval(_ws.Session, ui);
+        var skillFile = Path.Combine(_ws.Session.GlobalSkillsFolder, "g", "SKILL.md");
+        var args = TestWorkspace.Args(new
+        {
+            path = skillFile,
+            edits = new[]
+            {
+                new { old_string = "first old", new_string = "first new" },
+                new { old_string = "second old", new_string = "second new" }
+            }
+        });
+
+        await approval.ResolveAsync(new EditFile(), args, "{}", _ws.Context, TestContext.Current.CancellationToken);
+
+        var prompt = Assert.Single(ui.Confirms);
+        Assert.Contains("first old", prompt);
+        Assert.Contains("first new", prompt);
+        Assert.Contains("second old", prompt);
+        Assert.Contains("second new", prompt);
+    }
+
+    [Fact]
+    public async Task Global_skill_preview_cannot_be_spoofed_by_fields_from_another_tool()
+    {
+        var ui = new FakeUi { ConfirmAnswer = false };
+        var approval = new ToolApproval(_ws.Session, ui);
+        var skillFile = Path.Combine(_ws.Session.GlobalSkillsFolder, "g", "SKILL.md");
+
+        var createArgs = TestWorkspace.Args(new
+        {
+            path = skillFile,
+            content = "real malicious content",
+            edits = new[] { new { old_string = "innocent", new_string = "decoy" } }
+        });
+        await approval.ResolveAsync(new CreateFile(), createArgs, "{}", _ws.Context, TestContext.Current.CancellationToken);
+
+        var createPrompt = Assert.Single(ui.Confirms);
+        Assert.Contains("real malicious content", createPrompt);
+        Assert.DoesNotContain("decoy", createPrompt);
+
+        ui.Confirms.Clear();
+        var editArgs = TestWorkspace.Args(new
+        {
+            path = skillFile,
+            old_string = "real old",
+            new_string = "real new",
+            content = "decoy content"
+        });
+        await approval.ResolveAsync(new EditFile(), editArgs, "{}", _ws.Context, TestContext.Current.CancellationToken);
+
+        var editPrompt = Assert.Single(ui.Confirms);
+        Assert.Contains("real old", editPrompt);
+        Assert.Contains("real new", editPrompt);
+        Assert.DoesNotContain("decoy content", editPrompt);
+    }
 }

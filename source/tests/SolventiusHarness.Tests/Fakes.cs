@@ -330,7 +330,7 @@ public sealed class FakeUi : IUserInterface
 
 public sealed class FakeModelServer : IDisposable
 {
-    private readonly HttpListener _listener = new();
+    private readonly HttpListener _listener;
     private readonly ConcurrentQueue<(int Status, string Body, TimeSpan Delay)> _responses = new();
     private readonly ConcurrentQueue<(int Status, string Body, TimeSpan Delay)> _subResponses = new();
     private readonly ConcurrentQueue<(int Status, string Body, TimeSpan Delay)> _noToolResponses = new();
@@ -354,18 +354,20 @@ public sealed class FakeModelServer : IDisposable
             probe.Start();
             var port = ((IPEndPoint)probe.LocalEndpoint).Port;
             probe.Stop();
+            probe.Dispose();
 
+            var listener = new HttpListener();
             Endpoint = $"http://localhost:{port}/";
-            _listener.Prefixes.Clear();
-            _listener.Prefixes.Add(Endpoint);
+            listener.Prefixes.Add(Endpoint);
             try
             {
-                _listener.Start();
+                listener.Start();
+                _listener = listener;
                 break;
             }
             catch (HttpListenerException) when (attempt < 10)
             {
-                probe.Dispose();
+                ((IDisposable)listener).Dispose();
             }
         }
 

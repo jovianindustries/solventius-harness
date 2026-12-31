@@ -56,6 +56,10 @@ public class Memory : ITool
 
     public async Task<string> RunTool(Dictionary<string, JsonElement> args, ToolContext context, CancellationToken ct)
     {
+        if (!context.Settings.UserSettings.Memory)
+        {
+            return "error: memory is turned off in settings (memory: false).";
+        }
         var toolArgs = new ToolArgs(args);
         var action = toolArgs.String("action");
         var scopeText = toolArgs.OptionalString("scope", "");

@@ -32,7 +32,7 @@ public class BuiltInSkillTests : IDisposable
     [Fact]
     public void Built_in_skills_are_embedded_with_a_name_and_a_description()
     {
-        Assert.Equal(["code-review", "handoff", "init", "pdf", "skill-creator", "solv-guide"], SkillCatalog.BuiltIns.Select(s => s.Name).Order());
+        Assert.Equal(["code-review", "handoff", "html-preview", "init", "pdf", "skill-creator", "solv-guide"], SkillCatalog.BuiltIns.Select(s => s.Name).Order());
         Assert.All(SkillCatalog.BuiltIns, s => Assert.StartsWith("Use when", s.Description));
         Assert.All(SkillCatalog.BuiltIns, s => Assert.True(s.IsBuiltIn));
     }
@@ -86,6 +86,7 @@ public class BuiltInSkillTests : IDisposable
         Assert.NotNull(Skills.Find("handoff"));
         Assert.NotNull(Skills.Find("init"));
         Assert.NotNull(Skills.Find("pdf"));
+        Assert.NotNull(Skills.Find("html-preview"));
     }
 
     [Fact]
@@ -282,5 +283,17 @@ public class BuiltInSkillTests : IDisposable
         Assert.False(_ws.Context.TargetsGlobalSkills(_ws.Session.GlobalSkillsFolder));
         Assert.False(_ws.Context.TargetsGlobalSkills(".agents/skills/a/SKILL.md"));
         Assert.False(_ws.Context.TargetsGlobalSkills(_ws.Session.GlobalSkillsFolder + "-other" + Path.DirectorySeparatorChar + "a"));
+    }
+
+    [Fact]
+    public void System_prompt_includes_html_preview_auto_trigger_when_skills_are_enabled()
+    {
+        Skills.Reload(_ws.Session);
+        var prompt = new SystemPrompt(new UserSettings(), _ws.Session, new FakeUi());
+
+        Assert.Contains("call use_skill with html-preview first", prompt.Build());
+
+        prompt.UseSkills = false;
+        Assert.DoesNotContain("call use_skill with html-preview first", prompt.Build());
     }
 }

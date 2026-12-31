@@ -237,7 +237,22 @@ public class RunShell : ITool
 
     public static bool IsReadOnlyCommand(Dictionary<string, JsonElement> args, ToolContext? context = null)
     {
-        return CommandOf(args) is { } query && ShellAllowList.IsReadOnly(query, context == null ? null : context.IsInsideWorkspace);
+        if (CommandOf(args) is not { } query || !ShellAllowList.IsReadOnly(query, context == null ? null : context.IsInsideWorkspace))
+        {
+            return false;
+        }
+        if (context != null && ShellAllowList.IsGitReadCommand(query))
+        {
+            if (!ShellAllowList.HasSafeGitConfig(context.SessionData.WorkspaceRoot))
+            {
+                return false;
+            }
+            if (ShellAllowList.IsGitContentCommand(query) && context.Ignores?.Blocked.Count > 0)
+            {
+                return false;
+            }
+        }
+        return true;
     }
 
     public const int MaxTimeoutSeconds = 600;

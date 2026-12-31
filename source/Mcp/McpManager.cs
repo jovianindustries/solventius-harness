@@ -117,6 +117,7 @@ public sealed partial class McpManager : IAsyncDisposable
 
     public async Task<List<string>> StartAsync(TimeSpan wait, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         var warnings = new List<string>();
         SyncServers();
         var targets = Servers.Where(s => !s.Config.Disabled).ToList();
@@ -127,6 +128,11 @@ public sealed partial class McpManager : IAsyncDisposable
         var tasks = targets.Select(s => (Server: s, Task: ConnectAsync(s, null, ct))).ToList();
         var all = Task.WhenAll(tasks.Select(t => t.Task));
         await Task.WhenAny(all, Task.Delay(wait, ct));
+        if (ct.IsCancellationRequested)
+        {
+            await Task.WhenAny(all, Task.Delay(TimeSpan.FromSeconds(2)));
+            ct.ThrowIfCancellationRequested();
+        }
         foreach (var (server, task) in tasks)
         {
             if (!task.IsCompleted)
@@ -243,19 +249,11 @@ public sealed partial class McpManager : IAsyncDisposable
         }
         catch (OperationCanceledException) when (stop is { IsCancellationRequested: true } && !ct.IsCancellationRequested)
         {
-            if (client != null)
-            {
-                await client.DisposeAsync();
-            }
             _log?.LogInfo($"MCP server {server.Name}: connecting stopped, its settings changed");
             return null;
         }
         catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested)
         {
-            if (client != null)
-            {
-                await client.DisposeAsync();
-            }
             server.Status = McpStatus.Failed;
             server.Error = Friendly(server, e);
             _log?.LogInfo(server.Error);
@@ -264,18 +262,28 @@ public sealed partial class McpManager : IAsyncDisposable
         }
         finally
         {
-            if (stop != null)
+            try
             {
-                lock (_lock)
+                if (client != null)
                 {
-                    if (server.Stop == stop)
-                    {
-                        server.Stop = null;
-                    }
+                    await client.DisposeAsync();
                 }
-                stop.Dispose();
             }
-            server.Gate.Release();
+            finally
+            {
+                if (stop != null)
+                {
+                    lock (_lock)
+                    {
+                        if (server.Stop == stop)
+                        {
+                            server.Stop = null;
+                        }
+                    }
+                    stop.Dispose();
+                }
+                server.Gate.Release();
+            }
         }
     }
 

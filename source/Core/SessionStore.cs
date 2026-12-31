@@ -92,7 +92,11 @@ public sealed class SessionStore
     {
         try
         {
-            File.Delete(PathOf(id));
+            lock (_lock)
+            {
+                _titles.Remove(id);
+                File.Delete(PathOf(id));
+            }
             return null;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)

@@ -34,7 +34,7 @@ namespace SolventiusHarness.UI
             [".yaml"] = "YAML",
         };
 
-        public static IRenderable? TryBuild(string? toolName, string? arguments)
+        public static IRenderable? TryBuild(string? toolName, string? arguments, string? workspaceRoot = null)
         {
             if (toolName is null || string.IsNullOrEmpty(arguments))
             {
@@ -57,8 +57,8 @@ namespace SolventiusHarness.UI
                     "create_file" => GetString(doc.RootElement, "content") is { } content
                         ? CreatePanel(path, content)
                         : null,
-                    "edit_file" => GetString(doc.RootElement, "old_string") is { } old
-                        ? EditPanel(path, old, GetString(doc.RootElement, "new_string") ?? "")
+                    "edit_file" => ParseEditArgs(doc.RootElement) is { Count: > 0 } edits
+                        ? EditPanel(path, edits, workspaceRoot)
                         : null,
                     _ => null,
                 };
@@ -67,6 +67,29 @@ namespace SolventiusHarness.UI
             {
                 return null;
             }
+        }
+
+        public static IReadOnlyList<(string OldText, string NewText)>? ParseEditArgs(JsonElement root)
+        {
+            if (root.TryGetProperty("edits", out var editsEl) && editsEl.ValueKind == JsonValueKind.Array)
+            {
+                var list = new List<(string, string)>();
+                foreach (var item in editsEl.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.Object || GetString(item, "old_string") is not { } oldText)
+                    {
+                        return null;
+                    }
+                    list.Add((oldText, GetString(item, "new_string") ?? ""));
+                }
+                return list.Count > 0 ? list : null;
+            }
+
+            if (GetString(root, "old_string") is { } singleOld)
+            {
+                return [(singleOld, GetString(root, "new_string") ?? "")];
+            }
+            return null;
         }
 
         public static string ToolLine(string toolName, string? arguments)
@@ -346,77 +369,340 @@ namespace SolventiusHarness.UI
                 HeaderText(path, $"{count} {(count == 1 ? "line" : "lines")}"), true, UiTheme.CreatePreviewLines);
         }
 
-        private static IRenderable? EditPanel(string path, string oldText, string newText)
+        private static IRenderable? EditPanel(string path, IReadOnlyList<(string OldText, string NewText)> edits, string? workspaceRoot)
         {
-            oldText = Core.TerminalText.Visible(oldText.Replace("\t", "    "));
-            newText = Core.TerminalText.Visible(newText.Replace("\t", "    "));
-            var ops = DiffLines(oldText, newText);
-            if (ops.All(o => o.Kind is DiffOpKind.Context or DiffOpKind.Gap))
+            var language = SyntaxHighlighter.LanguageForPath(path);
+            var fileText = TryReadWorkspaceFile(workspaceRoot, path);
+            var sections = new List<(IReadOnlyList<(DiffOpKind Kind, string Text)> Ops, IReadOnlyList<string> OldMarkup, IReadOnlyList<string> NewMarkup, int? StartLine)>(edits.Count);
+            int totalAdded = 0, totalRemoved = 0, totalOps = 0, maxLineNum = 0;
+
+            foreach (var (rawOld, rawNew) in edits)
+            {
+                var startLine = FindStartLine(fileText, rawOld);
+                var oldText = Core.TerminalText.Visible(rawOld.Replace("\t", "    "));
+                var newText = Core.TerminalText.Visible(rawNew.Replace("\t", "    "));
+                var ops = DiffLines(oldText, newText);
+                if (ops.All(o => o.Kind is DiffOpKind.Context or DiffOpKind.Gap))
+                {
+                    continue;
+                }
+                var oldLines = Lines(oldText);
+                var newLines = Lines(newText);
+                var oldMarkup = SyntaxHighlighter.HighlightLines(string.Join("\n", oldLines), language);
+                var newMarkup = SyntaxHighlighter.HighlightLines(string.Join("\n", newLines), language);
+                sections.Add((ops, oldMarkup, newMarkup, startLine));
+                totalOps += ops.Count;
+                if (startLine is { } sl)
+                {
+                    maxLineNum = Math.Max(maxLineNum, sl + Math.Max(oldLines.Count, newLines.Count) - 1);
+                }
+            }
+
+            if (sections.Count == 0)
             {
                 return null;
             }
 
-            var language = SyntaxHighlighter.LanguageForPath(path);
-            var oldLines = Lines(oldText);
-            var newLines = Lines(newText);
-            var oldMarkup = SyntaxHighlighter.HighlightLines(string.Join("\n", oldLines), language);
-            var newMarkup = SyntaxHighlighter.HighlightLines(string.Join("\n", newLines), language);
+            int gutterWidth = maxLineNum > 0 ? maxLineNum.ToString(System.Globalization.CultureInfo.InvariantCulture).Length : 0;
             int maxLines = UiTheme.EditPreviewLines;
-            var shownOps = maxLines > 0 && ops.Count > maxLines ? ops.Take(maxLines).ToList() : ops;
-            var width = Math.Min(shownOps.Max(o => o.Kind == DiffOpKind.Gap ? 0 : o.Text.Length) + 1, UiTheme.DiffMaxPadWidth);
+            int width = Math.Min(
+                sections.SelectMany(s => s.Ops).Max(o => o.Kind == DiffOpKind.Gap ? 0 : o.Text.Length) + 1,
+                UiTheme.DiffMaxPadWidth);
 
-            var body = new List<string>(shownOps.Count + 1);
-            int oi = 0, ni = 0, added = 0, removed = 0;
-            for (int index = 0; index < ops.Count; index++)
+            var body = new List<string>(Math.Min(totalOps, maxLines > 0 ? maxLines : totalOps) + sections.Count + 1);
+            int emitted = 0;
+            int hidden = 0;
+            string blankGutter = gutterWidth > 0 ? $"[{UiTheme.LineNumber}]{new string(' ', gutterWidth)}[/] " : "";
+
+            for (int s = 0; s < sections.Count; s++)
             {
-                var (kind, text) = ops[index];
-                bool emit = index < shownOps.Count;
-                var pad = emit ? new string(' ', Math.Max(0, width - text.Length)) : "";
-                switch (kind)
+                var (ops, oldMarkup, newMarkup, startLine) = sections[s];
+                if (s > 0 && (maxLines <= 0 || emitted < maxLines))
                 {
-                    case DiffOpKind.Remove:
-                        if (emit)
-                        {
-                            body.Add($"[{UiTheme.DiffRemoved} on {UiTheme.DiffRemovedBackground}]- [/][on {UiTheme.DiffRemovedBackground}]{At(oldMarkup, oi)}{pad}[/]");
-                        }
-                        oi++;
-                        removed++;
-                        break;
-                    case DiffOpKind.Add:
-                        if (emit)
-                        {
-                            body.Add($"[{UiTheme.DiffAdded} on {UiTheme.DiffAddedBackground}]+ [/][on {UiTheme.DiffAddedBackground}]{At(newMarkup, ni)}{pad}[/]");
-                        }
-                        ni++;
-                        added++;
-                        break;
-                    case DiffOpKind.Gap:
-                        var skipped = int.Parse(text, System.Globalization.CultureInfo.InvariantCulture);
-                        oi += skipped;
-                        ni += skipped;
-                        if (emit)
-                        {
-                            body.Add($"[{UiTheme.Rule}]  … {text} unchanged[/]");
-                        }
-                        break;
-                    default:
-                        if (emit)
-                        {
-                            body.Add($"  {At(newMarkup, ni)}");
-                        }
-                        oi++;
-                        ni++;
-                        break;
+                    body.Add($"{blankGutter}[{UiTheme.Rule}]  ··· edit {s + 1}/{sections.Count}[/]");
+                }
+
+                var paired = PairInlineDiffs(ops);
+                int oi = 0, ni = 0;
+                for (int index = 0; index < ops.Count; index++)
+                {
+                    var (kind, text) = ops[index];
+                    bool emit = maxLines <= 0 || emitted < maxLines;
+                    if (emit)
+                    {
+                        emitted++;
+                    }
+                    else
+                    {
+                        hidden++;
+                    }
+                    var pad = emit ? new string(' ', Math.Max(0, width - text.Length)) : "";
+                    switch (kind)
+                    {
+                        case DiffOpKind.Remove:
+                            if (emit)
+                            {
+                                string gutter = LineGutter(startLine, oi, gutterWidth);
+                                string content = paired.TryGetValue(index, out var span)
+                                    ? EmphasizeSpan(text, span.Start, span.Length, UiTheme.DiffRemovedBackground, UiTheme.DiffRemovedEmphasis, pad)
+                                    : $"[on {UiTheme.DiffRemovedBackground}]{At(oldMarkup, oi)}{pad}[/]";
+                                body.Add($"{gutter}[{UiTheme.DiffRemoved} on {UiTheme.DiffRemovedBackground}]- [/]{content}");
+                            }
+                            oi++;
+                            totalRemoved++;
+                            break;
+                        case DiffOpKind.Add:
+                            if (emit)
+                            {
+                                string gutter = LineGutter(startLine, ni, gutterWidth);
+                                string content = paired.TryGetValue(index, out var span)
+                                    ? EmphasizeSpan(text, span.Start, span.Length, UiTheme.DiffAddedBackground, UiTheme.DiffAddedEmphasis, pad)
+                                    : $"[on {UiTheme.DiffAddedBackground}]{At(newMarkup, ni)}{pad}[/]";
+                                body.Add($"{gutter}[{UiTheme.DiffAdded} on {UiTheme.DiffAddedBackground}]+ [/]{content}");
+                            }
+                            ni++;
+                            totalAdded++;
+                            break;
+                        case DiffOpKind.Gap:
+                            var skipped = int.Parse(text, System.Globalization.CultureInfo.InvariantCulture);
+                            oi += skipped;
+                            ni += skipped;
+                            if (emit)
+                            {
+                                body.Add($"{blankGutter}[{UiTheme.Rule}]  … {text} unchanged[/]");
+                            }
+                            break;
+                        default:
+                            if (emit)
+                            {
+                                string gutter = LineGutter(startLine, ni, gutterWidth);
+                                body.Add($"{gutter}  {At(newMarkup, ni)}");
+                            }
+                            oi++;
+                            ni++;
+                            break;
+                    }
                 }
             }
-            if (ops.Count > shownOps.Count)
+            if (hidden > 0)
             {
-                body.Add($"[{UiTheme.Rule}]… {ops.Count - shownOps.Count} more lines[/]");
+                body.Add($"{blankGutter}[{UiTheme.Rule}]… {hidden} more lines[/]");
             }
 
+            string editBadge = sections.Count > 1 ? $"[{UiTheme.CodePanelHeader}]· {sections.Count} edits[/] " : "";
             return new CodeBlock(body,
                 $"[{UiTheme.CodePanelHeader}]{Markup.Escape(Core.TerminalText.Visible(HeaderText(path, null)))}[/] " +
-                $"[{UiTheme.DiffAdded}]+{added}[/] [{UiTheme.DiffRemoved}]-{removed}[/]");
+                editBadge +
+                $"[{UiTheme.DiffAdded}]+{totalAdded}[/] [{UiTheme.DiffRemoved}]-{totalRemoved}[/]");
+        }
+
+        private static string LineGutter(int? startLine, int offset, int width)
+        {
+            if (width <= 0)
+            {
+                return "";
+            }
+            if (startLine is not { } sl)
+            {
+                return $"[{UiTheme.LineNumber}]{new string(' ', width)}[/] ";
+            }
+            return $"[{UiTheme.LineNumber}]{(sl + offset).ToString(System.Globalization.CultureInfo.InvariantCulture).PadLeft(width)}[/] ";
+        }
+
+        private static string? TryReadWorkspaceFile(string? workspaceRoot, string relativePath)
+        {
+            if (string.IsNullOrWhiteSpace(workspaceRoot) || string.IsNullOrWhiteSpace(relativePath))
+            {
+                return null;
+            }
+            try
+            {
+                var rootFull = Path.TrimEndingDirectorySeparator(Path.GetFullPath(workspaceRoot));
+                var boundary = Path.EndsInDirectorySeparator(rootFull) ? rootFull : rootFull + Path.DirectorySeparatorChar;
+                var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(rootFull, relativePath)));
+                var comparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                if (!full.StartsWith(boundary, comparison) || HasWindowsStreamOrShortName(full) || !File.Exists(full))
+                {
+                    return null;
+                }
+                if (IsProtectedSolvPath(rootFull, full, comparison) || Core.WorkspaceIgnores.IsControlFile(rootFull, full) || Core.WorkspaceIgnores.BlocksPath(rootFull, full))
+                {
+                    return null;
+                }
+                string current = rootFull;
+                foreach (string part in full[boundary.Length..].Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries))
+                {
+                    current = Path.Combine(current, part);
+                    FileSystemInfo info = Directory.Exists(current) ? new DirectoryInfo(current) : new FileInfo(current);
+                    if (info.LinkTarget != null)
+                    {
+                        return null;
+                    }
+                }
+                var fileInfo = new FileInfo(full);
+                if ((fileInfo.Attributes & (FileAttributes.Directory | FileAttributes.Device | FileAttributes.ReparsePoint)) != 0 || fileInfo.Length > 2 * 1024 * 1024)
+                {
+                    return null;
+                }
+                return File.ReadAllText(full).Replace("\r\n", "\n");
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                return null;
+            }
+        }
+
+        private static bool HasWindowsStreamOrShortName(string fullPath)
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                return false;
+            }
+            string rest = fullPath[(Path.GetPathRoot(fullPath)?.Length ?? 0)..];
+            return rest.Contains(':') || rest.Split(Path.DirectorySeparatorChar).Any(part =>
+            {
+                int tilde = part.IndexOf('~');
+                return tilde > 0 && tilde + 1 < part.Length && char.IsAsciiDigit(part[tilde + 1]);
+            });
+        }
+
+        private static bool IsProtectedSolvPath(string rootFull, string fullPath, StringComparison comparison)
+        {
+            if (IsClosedConfigFolder(Path.Combine(rootFull, Core.AppFolder.ConfigFolder), fullPath, comparison))
+            {
+                return true;
+            }
+            if (IsClosedConfigFolder(Path.Combine(Core.AppFolder.Current, Core.AppFolder.ConfigFolder), fullPath, comparison))
+            {
+                return true;
+            }
+            string credentials = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Core.Credentials.DefaultPath));
+            return fullPath.Equals(credentials, comparison) || fullPath.StartsWith(credentials + ".", comparison);
+        }
+
+        private static bool IsClosedConfigFolder(string configFolder, string fullPath, StringComparison comparison)
+        {
+            string config = Path.TrimEndingDirectorySeparator(Path.GetFullPath(configFolder));
+            if (!fullPath.Equals(config, comparison) && !fullPath.StartsWith(config + Path.DirectorySeparatorChar, comparison))
+            {
+                return false;
+            }
+            string first = fullPath.Length > config.Length ? fullPath[(config.Length + 1)..].Split(Path.DirectorySeparatorChar)[0] : "";
+            return !first.Equals("skills", comparison) && !first.Equals("temp", comparison) && !first.Equals("images", comparison);
+        }
+
+        public static int? FindStartLine(string? fileText, string oldText)
+        {
+            if (string.IsNullOrEmpty(fileText) || string.IsNullOrEmpty(oldText))
+            {
+                return null;
+            }
+            string needle = oldText.Replace("\r\n", "\n");
+            int pos = fileText.IndexOf(needle, StringComparison.Ordinal);
+            if (pos < 0)
+            {
+                return null;
+            }
+            int line = 1;
+            for (int i = 0; i < pos; i++)
+            {
+                if (fileText[i] == '\n')
+                {
+                    line++;
+                }
+            }
+            return line;
+        }
+
+        public static (int OldStart, int OldLength, int NewStart, int NewLength)? InlineDiffRange(string oldLine, string newLine)
+        {
+            if (oldLine == newLine || oldLine.Length == 0 || newLine.Length == 0)
+            {
+                return null;
+            }
+            int minLen = Math.Min(oldLine.Length, newLine.Length);
+            int prefix = 0;
+            while (prefix < minLen && oldLine[prefix] == newLine[prefix])
+            {
+                prefix++;
+            }
+            if (prefix > 0 && char.IsHighSurrogate(oldLine[prefix - 1]))
+            {
+                prefix--;
+            }
+            int suffix = 0;
+            while (suffix < minLen - prefix && oldLine[oldLine.Length - 1 - suffix] == newLine[newLine.Length - 1 - suffix])
+            {
+                suffix++;
+            }
+            if (suffix > 0 && char.IsLowSurrogate(oldLine[oldLine.Length - suffix]))
+            {
+                suffix--;
+            }
+            if (prefix == 0 && suffix == 0)
+            {
+                return null;
+            }
+            int oldLen = oldLine.Length - prefix - suffix;
+            int newLen = newLine.Length - prefix - suffix;
+            if (oldLen <= 0 && newLen <= 0)
+            {
+                return null;
+            }
+            return (prefix, oldLen, prefix, newLen);
+        }
+
+        private static Dictionary<int, (int Start, int Length)> PairInlineDiffs(IReadOnlyList<(DiffOpKind Kind, string Text)> ops)
+        {
+            var result = new Dictionary<int, (int Start, int Length)>();
+            int i = 0;
+            while (i < ops.Count)
+            {
+                if (ops[i].Kind != DiffOpKind.Remove)
+                {
+                    i++;
+                    continue;
+                }
+                int remStart = i;
+                while (i < ops.Count && ops[i].Kind == DiffOpKind.Remove)
+                {
+                    i++;
+                }
+                int remCount = i - remStart;
+                int addStart = i;
+                while (i < ops.Count && ops[i].Kind == DiffOpKind.Add)
+                {
+                    i++;
+                }
+                int addCount = i - addStart;
+                if (remCount != addCount)
+                {
+                    continue;
+                }
+                for (int k = 0; k < remCount; k++)
+                {
+                    if (InlineDiffRange(ops[remStart + k].Text, ops[addStart + k].Text) is { } range)
+                    {
+                        if (range.OldLength > 0)
+                        {
+                            result[remStart + k] = (range.OldStart, range.OldLength);
+                        }
+                        if (range.NewLength > 0)
+                        {
+                            result[addStart + k] = (range.NewStart, range.NewLength);
+                        }
+                    }
+                }
+            }
+            return result;
+        }
+
+        private static string EmphasizeSpan(string text, int start, int length, string bg, string emphasisBg, string pad)
+        {
+            var before = Markup.Escape(text[..start]);
+            var changed = Markup.Escape(text.Substring(start, length));
+            var after = Markup.Escape(text[(start + length)..]);
+            return $"[on {bg}]{before}[/][bold on {emphasisBg}]{changed}[/][on {bg}]{after}{pad}[/]";
         }
 
         public static Panel FitHeader(Panel panel, int contentWidth, int headerWidth)

@@ -66,7 +66,7 @@ public class ScheduleWakeup : ITool
             return "error: a scheduled prompt cannot be a /command unless it is the prompt of the user's /loop";
         }
         var wait = Scheduler.Clamp(delay);
-        var due = scheduler.SetWakeup(wait, prompt.Trim(), reason.Trim().Length > 0 ? reason.Trim() : "scheduled wake-up", fromTool);
+        var due = scheduler.SetWakeup(wait, prompt.Trim(), reason.Trim().Length > 0 ? reason.Trim() : "scheduled wake-up", fromTool, isLoop: scheduler.Loop is { Interval: null });
         string clamped = wait.TotalSeconds != delay ? $" (clamped from {delay} s)" : "";
         return $"ok: wake-up at {due:HH:mm:ss}, in {Scheduler.Format(wait)}{clamped}. It runs only while solv stays open.{Scheduler.NoWakeNote(context.Ui)}";
     }

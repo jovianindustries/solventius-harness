@@ -74,6 +74,11 @@ public class SubAgent
         return Math.Clamp(mainContextSize / 8, MinResultChars, MaxResultChars);
     }
 
+    public static int TotalResultCapFor(int mainContextSize)
+    {
+        return mainContextSize <= 0 ? MaxResultChars * 4 : Math.Clamp(mainContextSize, MinResultChars * 2, MaxResultChars * 4);
+    }
+
     public void Stop()
     {
         _stop.Cancel();

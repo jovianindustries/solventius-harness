@@ -150,6 +150,16 @@ public static class Program
         var updateCheck = settings.UserSettings.CheckForUpdates && !args.Contains(Arguments.Help) && headless is null
             ? new Updater().CheckForUpdateAsync(CancellationToken.None)
             : Task.FromResult<string?>(null);
+        var logger = new Logger.Logger { IsLogEnabled = (headless is null ? settings.UserSettings.EnableLogging : !headless.NoLog) && !settings.UserSettings.Private };
+        if (ui is HeadlessUi headlessUi)
+        {
+            headlessUi.Log = logger;
+        }
+        await using var mcp = new McpManager(settings.UserSettings, logger, () => sessionData.WorkspaceRoot ?? Directory.GetCurrentDirectory())
+        {
+            HiddenVariables = () => (settings.UserSettings.Backends ?? []).Select(b => b.ApiKeyEnv).OfType<string>().Where(n => !string.IsNullOrWhiteSpace(n)).Concat(Secrets.KnownKeyVariables)
+        };
+        var logFolder = Path.Combine(sessionData.AppFolder, sessionData.ConfigFolder, "logs");
         var catalog = new ModelCatalog(settings);
         if (!args.Contains(Arguments.Help))
         {
@@ -221,15 +231,6 @@ public static class Program
                 ui.ShowError($"Setup could not save: {e.Message}");
             }
         };
-        var logger = new Logger.Logger { IsLogEnabled = (headless is null ? settings.UserSettings.EnableLogging : !headless.NoLog) && !settings.UserSettings.Private };
-        if (ui is HeadlessUi headlessUi)
-        {
-            headlessUi.Log = logger;
-        }
-        await using var mcp = new McpManager(settings.UserSettings, logger, () => sessionData.WorkspaceRoot ?? Directory.GetCurrentDirectory())
-        {
-            HiddenVariables = () => (settings.UserSettings.Backends ?? []).Select(b => b.ApiKeyEnv).OfType<string>().Where(n => !string.IsNullOrWhiteSpace(n)).Concat(Secrets.KnownKeyVariables)
-        };
         commandHandler.McpStatus = mcp.Describe;
         commandHandler.McpTools = mcp.DescribeTools;
         commandHandler.BuiltInToolNames = () => [.. toolsRegistry.Select(t => t.Name)];
@@ -252,14 +253,14 @@ public static class Program
         var agentLoop = new AgenticLoop(settings, sessionData, toolsRegistry, ui, logger, commandHandler, catalog, mcp);
 
         var output = commandHandler.ExecuteArguments(args, out var startHarness);
-        var mcpStart = startHarness ? mcp.StartAsync(McpManager.StartWait, CancellationToken.None) : Task.FromResult(new List<string>());
-        var logFolder = Path.Combine(sessionData.AppFolder, sessionData.ConfigFolder, "logs");
-        if (startHarness)
-        {
-            sessionData.History.RemoveOlderThan(settings.UserSettings.CleanupPeriodDays);
-            Logger.Logger.RemoveOlderThan(logFolder, settings.UserSettings.CleanupPeriodDays);
-            Logger.AgentLog.RemoveOlderThan(Logger.AgentLog.FolderIn(Path.Combine(sessionData.AppFolder, sessionData.ConfigFolder)), settings.UserSettings.CleanupPeriodDays);
-        }
+        Task cleanupTask = startHarness
+            ? Task.Run(() =>
+            {
+                sessionData.History.RemoveOlderThan(settings.UserSettings.CleanupPeriodDays);
+                Logger.Logger.RemoveOlderThan(logFolder, settings.UserSettings.CleanupPeriodDays);
+                Logger.AgentLog.RemoveOlderThan(Logger.AgentLog.FolderIn(Path.Combine(sessionData.AppFolder, sessionData.ConfigFolder)), settings.UserSettings.CleanupPeriodDays);
+            })
+            : Task.CompletedTask;
         if (startHarness && logger.IsLogEnabled)
         {
             if (logger.Open(logFolder, sessionData.SessionId!) is { } logProblem)
@@ -274,6 +275,7 @@ public static class Program
                 }
             };
         }
+        var mcpStart = startHarness ? mcp.StartAsync(McpManager.StartWait, budget?.Token ?? CancellationToken.None) : Task.FromResult(new List<string>());
         if (output.Length > 0)
         {
             ui.ShowInfo(output);
@@ -305,9 +307,20 @@ public static class Program
             CycleMode = () => sessionData.CycleMode()
         });
         startupWarnings.ForEach(w => ui.ShowWarning(w.Message));
-        foreach (var warning in await mcpStart)
+        await cleanupTask;
+        try
         {
-            ui.ShowWarning(warning);
+            foreach (var warning in await mcpStart)
+            {
+                ui.ShowWarning(warning);
+            }
+        }
+        catch (OperationCanceledException) when (budget is { IsOver: true })
+        {
+            ui.ShowError("Stopped before the run started.");
+            Environment.ExitCode = HeadlessRun.ExitError;
+            sessionData.End();
+            return;
         }
         if (interactive && Changelog.RecordRun(Changelog.DefaultLastVersionPath, Changelog.CurrentVersion, settingsExisted, out var previousVersion))
         {

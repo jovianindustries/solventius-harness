@@ -42,6 +42,8 @@ public sealed class ModelSender(ChatRequest chat, ModelSession models, HarnessSe
             result = await RateLimit.SendAsync(models.Inference, models.Http!, outgoing, thinking, ui, "Thinking", ct, stream);
             if (outgoing.ParallelToolCalls == true && result.Response == null && result.Status == 400 && !result.ContextExceeded)
             {
+                stream = UseStream() ? new ReplyStream(ui, settings.UserSettings.ShowReasoning) : null;
+                LastStream = stream;
                 ChatResult retry = await RateLimit.SendAsync(models.Inference, models.Http!, outgoing with { ParallelToolCalls = null }, thinking, ui, "Thinking", ct, stream);
                 if (retry.Response != null)
                 {

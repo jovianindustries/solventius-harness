@@ -45,6 +45,7 @@ public static class RateLimit
             {
                 ui.ShowBusy(busyLabel);
             }
+            (stream as ReplyStream)?.ResetStart();
         }
     }
 

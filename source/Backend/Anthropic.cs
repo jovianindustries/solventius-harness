@@ -79,6 +79,7 @@ public class Anthropic(string? apiKey) : IInferenceBackend
                     _thinkingTypeRejected.Add(request.Model);
                 }
             }
+            (stream as ReplyStream)?.ResetStart();
             result = await SendOnceAsync(httpClient, request, thinking with { Enabled = null }, ct, stream);
             var notice = thinking.Enabled == false
                 ? $"{request.Model} can't turn thinking off; using its default. Use /thinking low to make it think less."
