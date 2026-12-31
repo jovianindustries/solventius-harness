@@ -34,7 +34,7 @@ Pack it on a stick with llama.cpp and a small <=9B model configured to run on CP
 - **No cloud account needed.** It does not include a model.
 
 **Features:** file tools, shell commands, session modes, plan mode, sub-agents, MCP servers, saved sessions, memory,
-`/code-review`, `/loop`, image input and generation, PDF / Office documents, skills, web search and fetch, a web UI
+`/code-review`, `/loop`, image input and generation, Office documents, skills, web search and fetch, a web UI
 (also from your phone), project rules (`AGENTS.md`), [herdr](https://herdr.dev) support, and settings for NDA work.
 
 ## Contents
@@ -122,7 +122,7 @@ More: [Tools](https://github.com/jovianindustries/solventius-harness/wiki/Tools)
 
 A skill is a `SKILL.md` with instructions the model loads when your request matches its description. Put them in
 `.agents/skills/` (this project) or `.solv/skills/` (every project); `/<skill-name>` loads one by hand. Built in:
-`solv-guide`, `skill-creator`, `handoff`, `init`, `code-review`.
+`solv-guide`, `skill-creator`, `handoff`, `init`, `code-review`, `pdf`.
 
 More: [Skills](https://github.com/jovianindustries/solventius-harness/wiki/Skills)
 
@@ -159,7 +159,7 @@ More: [Troubleshooting](https://github.com/jovianindustries/solventius-harness/w
 
 - **One self-contained file:** no .NET install. About 18 MB on Windows, 24–26 MB elsewhere.
 - **C# / .NET 10:** a native (NativeAOT) binary on Windows, a trimmed single file on Linux and macOS.
-- **[Spectre.Console](https://spectreconsole.net)** (MIT) and **[PdfPig](https://github.com/UglyToad/PdfPig)** (Apache-2.0), the only dependencies.
+- **[Spectre.Console](https://spectreconsole.net)** (MIT), the only NuGet dependency.
   Third-party licences: [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 More: [About](https://github.com/jovianindustries/solventius-harness/wiki/About) (how it's made)
